@@ -287,19 +287,38 @@ CREATE TABLE IF NOT EXISTS budgets (
 -- FUNCTIONS
 -- ============================================================================
 
--- Banker's rounding, identical to mlcost.models.to_money. PostgreSQL's ROUND(numeric) rounds
--- ties away from zero, so money derived in SQL must use this instead. Ties differ only when
--- the truncated value is even, where half-even keeps it (rounds toward zero).
+-- Exact banker's rounding of numerator / denominator to `places` decimals, identical to
+-- Python Decimal ROUND_HALF_EVEN on the exact quotient. Money derived in SQL must use this:
+-- PostgreSQL's ROUND(numeric) rounds ties away from zero, and a plain "/" already rounds the
+-- quotient to a limited scale, so rounding that result again can be off by one unit.
+-- Method: scale the numerator by 10^places (exact NUMERIC multiplication, never BIGINT), take
+-- the exact truncated quotient q = div(n, d) and remainder r = mod(n, d), then move q one unit
+-- away from zero when 2|r| > |d|, or when 2|r| = |d| (an exact tie) and q is odd. Signs are
+-- symmetric; a zero denominator raises division_by_zero.
+CREATE OR REPLACE FUNCTION mlcost_div_round_half_even(
+    numerator NUMERIC, denominator NUMERIC, places INTEGER
+)
+RETURNS NUMERIC
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT (q + CASE
+                    WHEN 2 * abs(r) > abs(denominator)
+                      OR (2 * abs(r) = abs(denominator) AND mod(q, 2) <> 0)
+                        THEN sign(numerator) * sign(denominator)
+                    ELSE 0
+                END) * ('1e-' || places)::NUMERIC
+    FROM (
+        SELECT div(n, denominator) AS q, mod(n, denominator) AS r
+        FROM (SELECT numerator * ('1e' || places)::NUMERIC AS n) AS scaled
+    ) AS parts
+$$;
+
+-- Banker's rounding of one value, identical to mlcost.models.to_money.
 CREATE OR REPLACE FUNCTION mlcost_round_half_even(value NUMERIC, places INTEGER)
 RETURNS NUMERIC
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
-    SELECT CASE
-        WHEN abs(scaled - trunc(scaled)) = 0.5 AND mod(trunc(scaled), 2) = 0
-            THEN round(trunc(scaled) / power(10::NUMERIC, places), places)
-        ELSE round(value, places)
-    END
-    FROM (SELECT value * power(10::NUMERIC, places) AS scaled) AS s
+    SELECT mlcost_div_round_half_even(value, 1, places)
 $$;
 
 
@@ -418,7 +437,8 @@ SELECT
     s.serve_cost_usd,
     u.requests,
     CASE
-        WHEN u.requests >= 100 THEN mlcost_round_half_even(s.serve_cost_usd * 1000 / u.requests, 6)
+        WHEN u.requests >= 100
+            THEN mlcost_div_round_half_even(s.serve_cost_usd * 1000, u.requests, 6)
     END AS cost_per_1k_requests_usd
 FROM serve AS s
 JOIN model_usage AS u ON u.day = s.day AND u.model = s.model;

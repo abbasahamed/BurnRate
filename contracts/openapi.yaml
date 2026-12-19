@@ -394,7 +394,9 @@ components:
       type: string
       format: decimal
       pattern: "^-?\\d+\\.\\d{2}$"
-      description: Amount in the display currency, 2 decimal places. For display only.
+      description: >-
+        Amount in the display currency, exactly 2 decimal places, up to 24 integer digits
+        (any Money times any Rate). For display only.
       examples: ["1545.60"]
     Rate:
       type: string

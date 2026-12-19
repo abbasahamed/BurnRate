@@ -9,10 +9,8 @@ or upstream error, 3 budget threshold exceeded (``check-budget`` only).
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
-from typing import Annotated
-from urllib.parse import unquote, urlsplit
+from typing import Annotated, NoReturn
 
 import typer
 import yaml
@@ -53,57 +51,135 @@ def migrate(
 ) -> None:
     """Apply contracts/schema.sql to the database idempotently."""
     from mlcost.config import load_config
-    from mlcost.db import migrate_url
+    from mlcost.db import connect, migrate
 
+    # Each stage reports failures as one fixed, allowlisted line: raw exception text can embed
+    # configuration input (a connection string, a YAML line, pydantic's input_value).
     try:
         cfg = load_config(config)
-        result = migrate_url(cfg.database_url.get_secret_value())
-    except Exception as exc:  # report any failure as one line, never a traceback with secrets
-        typer.echo(f"migration failed: {safe_error(exc)}", err=True)
-        raise typer.Exit(code=2) from None
+    except Exception as exc:
+        _fail(describe_config_error(exc))
+    url = cfg.database_url.get_secret_value()
+    problem = check_database_url(url)
+    if problem:
+        _fail(problem)
+    try:
+        conn = connect(url)
+    except Exception as exc:
+        _fail(describe_connection_error(exc))
+    try:
+        with conn:
+            result = migrate(conn)
+    except Exception as exc:
+        _fail(describe_schema_error(exc))
     state = "applied" if result.changed else "already up to date"
     typer.echo(f"schema {state} (sha256 {result.checksum[:12]})")
 
 
-SECRET_ENV_VARS = ("MLCOST_DATABASE_URL", "MLCOST_ADMIN_TOKEN")
+def _fail(message: str) -> NoReturn:
+    typer.echo(f"migration failed: {message}", err=True)
+    raise typer.Exit(code=2)
 
 
-def _secret_values() -> list[str]:
-    """Every secret string a message could contain: the raw values and URL passwords."""
-    found: list[str] = []
-    for name in SECRET_ENV_VARS:
-        value = os.environ.get(name, "")
-        found.append(value)
-        try:
-            password = urlsplit(value).password or ""
-        except ValueError:  # malformed URL (for example a non-numeric port)
-            password = value.rpartition("@")[0].rpartition(":")[2]
-        found += [password, unquote(password)]
-    return sorted({s for s in found if s}, key=len, reverse=True)
+URL_HIDDEN = "check MLCOST_DATABASE_URL; its value is never shown"
+
+# Pydantic error types whose messages never contain the input (with include_input=False they
+# name only the field's constraint). Any other type, such as a custom validator's
+# "value_error", is reported by its type code alone.
+SAFE_VALIDATION_TYPES = frozenset(
+    {
+        "missing",
+        "extra_forbidden",
+        "string_type",
+        "string_too_short",
+        "string_too_long",
+        "string_pattern_mismatch",
+        "enum",
+        "literal_error",
+        "bool_type",
+        "bool_parsing",
+        "int_type",
+        "int_parsing",
+        "int_from_float",
+        "greater_than",
+        "greater_than_equal",
+        "less_than",
+        "less_than_equal",
+        "list_type",
+        "dict_type",
+        "model_type",
+        "too_short",
+        "too_long",
+    }
+)
 
 
-def safe_error(exc: BaseException) -> str:
-    """Describe a failure in one line without any secret.
+def describe_config_error(exc: BaseException) -> str:
+    """One line for a configuration failure, built only from allowlisted parts."""
+    from pydantic_settings import SettingsError
 
-    Pydantic and database-driver messages can embed raw input (``input_value=...``, a
-    connection string), and YAML errors quote the offending line. Validation errors are
-    reported by field and message only, YAML errors by position only, and anything else has
-    every known secret value replaced by ``***``.
-    """
+    from mlcost.config import ConfigError
+
     if isinstance(exc, ValidationError):
-        problems = "; ".join(
-            f"{'.'.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}"
-            for err in exc.errors(include_url=False, include_input=False, include_context=False)
-        )
-        return f"invalid configuration: {problems}"
+        problems = []
+        for err in exc.errors(include_url=False, include_input=False, include_context=False):
+            where = ".".join(str(part) for part in err["loc"]) or "config"
+            what = err["msg"] if err["type"] in SAFE_VALIDATION_TYPES else err["type"]
+            problems.append(f"{where}: {what}")
+        return f"invalid configuration: {'; '.join(problems)}"
     if isinstance(exc, yaml.YAMLError):
-        mark = getattr(exc, "problem_mark", None)
+        mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
         where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
-        return f"invalid YAML{where}: {getattr(exc, 'problem', None) or 'syntax error'}"
-    message = f"{type(exc).__name__}: {exc}"
-    for secret in _secret_values():
-        message = message.replace(secret, "***")
-    return message
+        return f"invalid YAML{where} (the file's contents are not shown)"
+    if isinstance(exc, FileNotFoundError | ConfigError | SettingsError):
+        return f"{type(exc).__name__}: {exc}"  # messages written by mlcost / pydantic-settings
+    if isinstance(exc, OSError):
+        return f"cannot read the config file {exc.filename}: {exc.strerror}"
+    return f"{type(exc).__name__} while loading the configuration (details withheld)"
+
+
+def check_database_url(url: str) -> str | None:
+    """Return a fixed message when the URL cannot be a valid libpq connection string."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        params = conninfo_to_dict(url)
+    except Exception:  # psycopg.ProgrammingError, UnicodeDecodeError, ...
+        return f"the database URL is malformed ({URL_HIDDEN})"
+    port = str(params.get("port", "") or "")
+    if port and not all(part.isdigit() for part in port.split(",")):
+        return f"the database URL is malformed: the port is not a number ({URL_HIDDEN})"
+    return None
+
+
+def describe_connection_error(exc: BaseException) -> str:
+    """One line for a failed connection; never the driver's text, which echoes the URL.
+
+    libpq reports connection failures without a SQLSTATE, so the category is read from its
+    English message (matched, never printed). A localised server falls back to the generic
+    "could not connect" category, which is still correct.
+    """
+    import psycopg
+
+    if isinstance(exc, psycopg.OperationalError):
+        pgconn = getattr(exc, "pgconn", None)
+        raw = getattr(pgconn, "error_message", b"") or b""
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        if "authentication failed" in text:
+            return f"database authentication failed ({URL_HIDDEN})"
+        if "database" in text and "does not exist" in text:
+            return f"the database does not exist ({URL_HIDDEN})"
+        return f"could not connect to the database: server unreachable or refused ({URL_HIDDEN})"
+    if isinstance(exc, psycopg.ProgrammingError | ValueError | UnicodeError):
+        return f"the database URL is malformed ({URL_HIDDEN})"
+    return f"could not connect to the database: {type(exc).__name__} ({URL_HIDDEN})"
+
+
+def describe_schema_error(exc: BaseException) -> str:
+    """One line for a failure while applying the schema: error class and SQLSTATE only."""
+    sqlstate = getattr(exc, "sqlstate", None)
+    code = f", SQLSTATE {sqlstate}" if sqlstate else ""
+    return f"could not apply the schema ({type(exc).__name__}{code})"
 
 
 def main() -> None:

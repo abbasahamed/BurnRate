@@ -26,3 +26,7 @@ Every change to `contracts/` or `src/mlcost/models.py` needs an entry under **Co
   function; conservation tolerance capped at 0.01; display amounts are exactly 2 places;
   `AllocationResult` and the `check_conservation` `cfg` parameter; model-aware experiment join;
   stricter budget checks; secrets refused in YAML.
+- Re-review residuals (task 0.1C, R18b, R6b, R8b): allowlisted `mlcost migrate` error
+  messages; exact `mlcost_div_round_half_even` SQL function used by
+  `v_cost_per_1k_requests`; `UnallocatedOffender.source` limited to allocation sources;
+  `ModelDetail.requests >= 0`; display amounts up to 24 integer digits, computed exactly.

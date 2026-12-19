@@ -104,6 +104,10 @@ MAX_CONSERVATION_TOLERANCE_USD = Decimal("0.01")
 SECRET_KEYS = ("database_url", "admin_token")
 
 
+class ConfigError(ValueError):
+    """A configuration problem described by mlcost itself; its message never holds a secret."""
+
+
 class EngineConfig(_Section):
     """Allocation engine settings (BUILD_PLAN section 9)."""
 
@@ -188,11 +192,11 @@ def load_config(path: Path | str | None = None) -> MlcostConfig:
         if loaded is None:
             loaded = {}
         if not isinstance(loaded, dict):
-            raise ValueError(f"{config_path} must contain a YAML mapping at the top level")
+            raise ConfigError(f"{config_path} must contain a YAML mapping at the top level")
         data = loaded
         for key in SECRET_KEYS:
             if key in data:  # never echo the value
-                raise ValueError(
+                raise ConfigError(
                     f"{config_path}: {key} must come from the environment "
                     f"(MLCOST_{key.upper()}), never from the YAML file"
                 )

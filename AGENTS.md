@@ -90,8 +90,9 @@ Quick references: @contracts/labels.md · @contracts/schema.sql · @contracts/me
   precision is lost (parsing an OpenCost float, dividing a shared pool).
 - Convert external floats with `to_money(x)`, the one place a float is accepted, never
   `Decimal(x)`. Never do arithmetic on floats and then convert.
-- Money derived in SQL is rounded with `mlcost_round_half_even(value, 6)`, never `ROUND`
-  (which rounds ties away from zero).
+- Money derived in SQL is rounded with `mlcost_round_half_even(value, 6)`, and a derived
+  quotient with `mlcost_div_round_half_even(numerator, denominator, 6)`, never `ROUND` (ties
+  away from zero) or a plain `/` (which pre-rounds the quotient).
 - When splitting an amount, use the largest-remainder method so the parts sum exactly to the
   whole.
 - In JSON, money is a fixed-point string (`"12.500000"`). Display-currency amounts

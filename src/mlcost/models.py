@@ -13,10 +13,11 @@ Money rules
 * :data:`Money` fields reject any value that does not fit 6 decimal places **exactly**; they
   never round silently. Round explicitly with :func:`to_money` (banker's rounding,
   ``ROUND_HALF_EVEN``) at the boundary where precision is lost.
-* A ``float`` is accepted only through its shortest round-trip ``repr`` (``0.1`` becomes
-  ``Decimal("0.1")``), which is how YAML and JSON inputs arrive. A float produced by float
-  arithmetic (``0.1 + 0.2``) has 17 significant digits and is rejected, which catches
-  accidental float maths.
+* No contract decimal type accepts a ``float``: a Python float, a JSON number with a fraction
+  or an unquoted YAML decimal may already have lost digits, and no conversion recovers them.
+  Pass strings, integers or ``Decimal``. The one deliberate float boundary is
+  :func:`to_money` (for unavoidable external floats such as OpenCost's), which converts
+  through ``repr``.
 * In JSON, money is a fixed-point decimal **string** (``"12.500000"``), so no client parses it
   into a binary float by accident.
 
@@ -30,7 +31,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from datetime import UTC, date
-from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from enum import StrEnum
 from typing import Annotated, Final, Literal, Self
 
@@ -221,6 +222,10 @@ BUDGET_PLACES: Final = 2
 BUDGET_QUANTUM: Final = Decimal("0.01")
 DISPLAY_PLACES: Final = 2
 DISPLAY_QUANTUM: Final = Decimal("0.01")
+# A display amount is Money (12 integer digits) times a Rate (12 integer digits).
+DISPLAY_MAX_INTEGER_DIGITS: Final = 2 * MONEY_MAX_INTEGER_DIGITS
+# Enough significant digits for that product exactly (24 + 12 decimals) before quantizing.
+DISPLAY_CONTEXT_PRECISION: Final = 2 * (MONEY_MAX_INTEGER_DIGITS + MONEY_PLACES) + 4
 
 MONEY_JSON_PATTERN: Final = r"^-?\d{1,12}\.\d{6}$"
 BUDGET_JSON_PATTERN: Final = r"^\d{1,16}\.\d{2}$"
@@ -283,7 +288,12 @@ def to_display_amount(amount_usd: Decimal, usd_to_display_rate: Decimal) -> Deci
 
     Display amounts are for humans only. Never store them or feed them back into sums.
     """
-    return (amount_usd * usd_to_display_rate).quantize(DISPLAY_QUANTUM, rounding=ROUND_HALF_EVEN)
+    # The default 28-digit context would round the product before quantizing (double rounding).
+    with localcontext() as ctx:
+        ctx.prec = DISPLAY_CONTEXT_PRECISION
+        return (amount_usd * usd_to_display_rate).quantize(
+            DISPLAY_QUANTUM, rounding=ROUND_HALF_EVEN
+        )
 
 
 def _exact_places(
@@ -314,7 +324,7 @@ def _exact_places(
 
 _money = _exact_places(MONEY_PLACES, MONEY_QUANTUM, MONEY_MAX_INTEGER_DIGITS)
 _budget = _exact_places(BUDGET_PLACES, BUDGET_QUANTUM, 16)
-_display = _exact_places(DISPLAY_PLACES, DISPLAY_QUANTUM, 18)
+_display = _exact_places(DISPLAY_PLACES, DISPLAY_QUANTUM, DISPLAY_MAX_INTEGER_DIGITS)
 _quantity_18_6 = _exact_places(6, Decimal("0.000001"), 12)
 _quantity_24_6 = _exact_places(6, Decimal("0.000001"), 18)
 _quantity_24_2 = _exact_places(2, Decimal("0.01"), 22)
@@ -357,7 +367,8 @@ DisplayAmount = Annotated[
         mode="serialization",
     ),
 ]
-"""Amount in the display currency, 2 places. Output only (see :func:`to_display_amount`)."""
+"""Amount in the display currency: exactly 2 places, up to 24 integer digits (any Money times
+any Rate). Output only (see :func:`to_display_amount`)."""
 
 Rate = Annotated[
     Decimal,
@@ -385,6 +396,16 @@ UtcDatetime = Annotated[AwareDatetime, AfterValidator(lambda dt: dt.astimezone(U
 
 LabelValue = Annotated[str, StringConstraints(pattern=LABEL_VALUE_PATTERN)]
 """A valid ``ml-model`` / ``ml-experiment`` / ``ml-team`` value."""
+
+
+def _allocation_source(value: Source) -> Source:
+    if value not in ALLOCATION_SOURCES:
+        raise ValueError(f"{value!r} cannot be an allocation source")
+    return value
+
+
+AllocationSource = Annotated[Source, AfterValidator(_allocation_source)]
+"""A :class:`Source` that can appear on an allocation (OpenAPI ``AllocationSource``)."""
 
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 CurrencyCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
@@ -919,7 +940,7 @@ class ModelDetail(ContractModel):
     by_stage: list[Breakdown]
     by_cost_type: list[Breakdown]
     by_experiment: list[Breakdown]
-    requests: int | None = None
+    requests: int | None = Field(default=None, ge=0)
     cost_per_1k_requests_usd: Money | None = None  # null when requests < 100
 
 
@@ -965,7 +986,7 @@ class UnallocatedByReason(ContractModel):
 
 class UnallocatedOffender(ContractModel):
     reason: str
-    source: Source
+    source: AllocationSource
     namespace: str
     resource: str
     amount_usd: Money

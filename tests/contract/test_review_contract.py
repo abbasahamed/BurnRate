@@ -61,8 +61,11 @@ def test_003_reconciliation_cases_follow_the_formula_and_conserve() -> None:
 def test_007_money_derived_in_views_uses_half_even_rounding() -> None:
     sql = contract_text("schema.sql")
     assert "CREATE OR REPLACE FUNCTION mlcost_round_half_even" in sql
+    assert "CREATE OR REPLACE FUNCTION mlcost_div_round_half_even" in sql
     view = sql.split("CREATE OR REPLACE VIEW v_cost_per_1k_requests", 1)[1].split(";", 1)[0]
-    assert "mlcost_round_half_even(" in view
+    # 0.1C: the quotient is rounded exactly by the helper, never pre-rounded by "/".
+    assert "mlcost_div_round_half_even(" in view
+    assert "/" not in re.sub(r"--[^\n]*", "", view)
     assert not re.search(r"(?<![_a-z])ROUND\(", view)
 
 
