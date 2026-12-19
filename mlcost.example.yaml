@@ -1,0 +1,48 @@
+# BurnRate tracker configuration (contract: BUILD_PLAN section 8.5, mlcost.config.MlcostConfig).
+# Copy to mlcost.yaml (git-ignored). Every key can be overridden by an environment variable:
+# MLCOST_<KEY>, nested keys joined with "__", e.g. MLCOST_ENGINE__SHARED_POLICY=even.
+#
+# Secrets: set database_url and admin_token through the environment (MLCOST_DATABASE_URL,
+# MLCOST_ADMIN_TOKEN) from a Kubernetes Secret. The URL below is the local kind default only.
+
+cluster: kind-mlcost
+display_currency: INR          # INR or USD (display only; storage is always USD)
+usd_to_inr: 84.0               # set by you; a documented display assumption, not a live rate
+database_url: postgresql://mlcost:mlcost@postgres:5432/mlcost
+
+sources:
+  opencost:
+    enabled: true
+    url: http://opencost.opencost.svc:9003
+  synthetic:
+    enabled: true
+    path: /data/synthetic        # generator output (Parquet)
+  aws_focus:
+    enabled: false
+    uri: s3://YOUR-BUCKET/focus/ # Phase 7
+    region: ap-south-1
+  gcp_billing:
+    enabled: false
+    project: YOUR-PROJECT
+    dataset: billing_export
+    table: gcp_billing_export_v1_XXXXXX
+  mlflow:
+    enabled: true
+    tracking_uri: http://mlflow.mlflow.svc:5000
+  prom_usage:
+    enabled: true
+    url: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+    query: sum by (model) (increase(inference_requests_total[1d]))
+
+engine:
+  shared_policy: proportional    # proportional | even | none
+  shared_namespaces: [kube-system, monitoring, opencost, kyverno, mlcost]
+  ml_namespaces: [ml-train, ml-serve, ml-sandbox]
+  use_effective_cost: true       # EffectiveCost (after discounts) instead of BilledCost
+  reconcile_nodes: true
+  lookback_days: 3               # re-allocate the last N days each run (late billing data)
+  conservation_tolerance_usd: 0.01
+
+experiments:
+  quality_metric: val_auc        # MLflow metric for "cost per metric point"
+  higher_is_better: true

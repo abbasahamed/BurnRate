@@ -1,0 +1,754 @@
+openapi: 3.1.0
+info:
+  title: BurnRate API
+  version: 0.1.0
+  summary: Cost per ML model, experiment, team and 1k predictions.
+  description: |
+    **Contract.** Changes need a PR titled `contract: ...` authored through Claude Code, plus a
+    `CHANGELOG.md` entry. Response schemas mirror the API models in `src/mlcost/models.py`;
+    `tests/contract/test_openapi_contract.py` fails on drift. The FastAPI app (task 3.3) must
+    expose a superset of these paths, parameters and response fields.
+
+    Conventions:
+    - **Money is a fixed-point decimal string**, never a JSON number. `*_usd` fields are USD
+      with exactly 6 decimal places. `*_display` fields are the same amount converted to the
+      display currency: `round_half_even(amount_usd * usd_to_display_rate, 2)`. Display
+      amounts are for humans only; sum the `*_usd` fields, never the display fields.
+    - Every money response echoes the display currency and rate in `display`.
+    - All days are UTC calendar days. Windows are inclusive.
+    - `window` accepts `today`, `yesterday`, `mtd`, `<N>d` (the last N days including today,
+      1 ≤ N ≤ 366), or an explicit inclusive pair `YYYY-MM-DD,YYYY-MM-DD`.
+    - Invalid parameters return 422 (schema validation) or 400 (valid syntax but impossible,
+      for example a window whose start is after its end).
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: http://localhost:8080
+    description: Local port-forward of the BurnRate API
+tags:
+  - name: health
+  - name: costs
+  - name: models
+  - name: experiments
+  - name: budgets
+  - name: data-quality
+  - name: operations
+
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      operationId: healthz
+      summary: Liveness probe
+      responses:
+        "200":
+          description: The process is alive.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResponse" }
+
+  /readyz:
+    get:
+      tags: [health]
+      operationId: readyz
+      summary: Readiness probe (database reachable and last engine run OK)
+      responses:
+        "200":
+          description: Ready to serve traffic.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReadinessResponse" }
+        "503":
+          description: Not ready. Same body, with the failing check.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReadinessResponse" }
+
+  /v1/costs:
+    get:
+      tags: [costs]
+      operationId: getCosts
+      summary: Grouped cost for a window
+      parameters:
+        - $ref: "#/components/parameters/Window7d"
+        - $ref: "#/components/parameters/GroupBy"
+        - $ref: "#/components/parameters/ModelFilter"
+        - $ref: "#/components/parameters/ExperimentFilter"
+        - $ref: "#/components/parameters/TeamFilter"
+        - $ref: "#/components/parameters/StageFilter"
+        - $ref: "#/components/parameters/EnvFilter"
+        - $ref: "#/components/parameters/CostTypeFilter"
+        - $ref: "#/components/parameters/Currency"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Cost rows plus totals for the same window and filters.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CostsResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /v1/costs/timeseries:
+    get:
+      tags: [costs]
+      operationId: getCostTimeseries
+      summary: Daily cost series for charts
+      parameters:
+        - $ref: "#/components/parameters/Window30d"
+        - name: step
+          in: query
+          required: false
+          description: Bucket size. Only daily buckets in v0.1.
+          schema: { type: string, enum: ["1d"], default: "1d" }
+        - $ref: "#/components/parameters/GroupBy"
+        - $ref: "#/components/parameters/ModelFilter"
+        - $ref: "#/components/parameters/ExperimentFilter"
+        - $ref: "#/components/parameters/TeamFilter"
+        - $ref: "#/components/parameters/StageFilter"
+        - $ref: "#/components/parameters/EnvFilter"
+        - $ref: "#/components/parameters/CostTypeFilter"
+        - $ref: "#/components/parameters/Currency"
+      responses:
+        "200":
+          description: One series per group, one point per day (days with no cost are zero).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TimeseriesResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /v1/models:
+    get:
+      tags: [models]
+      operationId: listModels
+      summary: Models seen this month, with month-to-date cost and last activity
+      parameters:
+        - $ref: "#/components/parameters/TeamFilter"
+        - $ref: "#/components/parameters/Currency"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Models ordered by month-to-date cost, highest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelListResponse" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /v1/models/{model}:
+    get:
+      tags: [models]
+      operationId: getModel
+      summary: One model's breakdown by stage, cost type and experiment
+      parameters:
+        - name: model
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/LabelValue" }
+        - $ref: "#/components/parameters/WindowMtd"
+        - $ref: "#/components/parameters/Currency"
+      responses:
+        "200":
+          description: Breakdown for the window, plus cost per 1k requests when known.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelDetail" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /v1/experiments:
+    get:
+      tags: [experiments]
+      operationId: listExperiments
+      summary: Experiments with cost, duration, final metrics and cost per metric point
+      parameters:
+        - $ref: "#/components/parameters/ModelFilter"
+        - $ref: "#/components/parameters/TeamFilter"
+        - name: metric
+          in: query
+          required: false
+          description: >-
+            MLflow metric used for cost per metric point (for example `val_auc`). Defaults
+            to the metric configured for the tracker. Baseline is the model's previous best run.
+          schema: { type: string, minLength: 1, maxLength: 250 }
+        - $ref: "#/components/parameters/Currency"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Experiments ordered by last activity, newest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExperimentListResponse" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /v1/budgets:
+    get:
+      tags: [budgets]
+      operationId: listBudgets
+      summary: Status of every budget for the current period
+      responses:
+        "200":
+          description: One status per budget in budgets.yaml.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BudgetListResponse" }
+
+  /v1/budgets/{id}:
+    get:
+      tags: [budgets]
+      operationId: getBudget
+      summary: Status of one budget
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/LabelValue" }
+      responses:
+        "200":
+          description: The budget's status for the current period.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BudgetStatus" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /v1/unallocated:
+    get:
+      tags: [data-quality]
+      operationId: getUnallocated
+      summary: Unallocated cost by reason and the top offending namespaces / resources
+      parameters:
+        - $ref: "#/components/parameters/Window7d"
+        - $ref: "#/components/parameters/Currency"
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of top offenders.
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: Unallocated totals and offenders (from unallocated_details).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UnallocatedResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /v1/runs:
+    post:
+      tags: [operations]
+      operationId: triggerRun
+      summary: Trigger "mlcost run" now
+      description: >-
+        Starts a collect, reconcile and allocate pass in the background. Requires the admin
+        token, compared in constant time.
+      security:
+        - AdminToken: []
+      responses:
+        "202":
+          description: The run was accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunTriggerResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: A run is already in progress.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /metrics:
+    get:
+      tags: [operations]
+      operationId: metrics
+      summary: Prometheus exposition (contracts/metrics.md)
+      responses:
+        "200":
+          description: Prometheus text format.
+          content:
+            text/plain; version=0.0.4; charset=utf-8:
+              schema: { type: string }
+
+components:
+  securitySchemes:
+    AdminToken:
+      type: apiKey
+      in: header
+      name: X-Admin-Token
+
+  parameters:
+    Window7d:
+      name: window
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/WindowSpec", default: 7d }
+    Window30d:
+      name: window
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/WindowSpec", default: 30d }
+    WindowMtd:
+      name: window
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/WindowSpec", default: mtd }
+    GroupBy:
+      name: group_by
+      in: query
+      required: false
+      description: Comma-separated dimensions from the allow-list (GroupByKey).
+      schema:
+        type: string
+        default: model
+        pattern: "^(model|experiment|team|stage|env|cost_type|source)(,(model|experiment|team|stage|env|cost_type|source))*$"
+    ModelFilter:
+      name: model
+      in: query
+      required: false
+      description: A model label value, or __shared__ / __unallocated__.
+      schema: { type: string, minLength: 1, maxLength: 63 }
+    ExperimentFilter:
+      name: experiment
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/LabelValue" }
+    TeamFilter:
+      name: team
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/LabelValue" }
+    StageFilter:
+      name: stage
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/Stage" }
+    EnvFilter:
+      name: env
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/Env" }
+    CostTypeFilter:
+      name: cost_type
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/CostType" }
+    Currency:
+      name: currency
+      in: query
+      required: false
+      description: Display currency. Defaults to display_currency from the tracker config.
+      schema: { $ref: "#/components/schemas/DisplayCurrency" }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+    Offset:
+      name: offset
+      in: query
+      required: false
+      schema: { type: integer, minimum: 0, default: 0 }
+
+  responses:
+    BadRequest:
+      description: Parameters are syntactically valid but impossible.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotFound:
+      description: No such resource.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Unauthorized:
+      description: Missing or wrong X-Admin-Token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ValidationError:
+      description: Request parameters failed schema validation.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ValidationErrorResponse" }
+
+  schemas:
+    # ---- scalar types -------------------------------------------------------
+    Money:
+      type: string
+      format: decimal
+      pattern: "^-?\\d{1,12}\\.\\d{6}$"
+      description: USD amount with exactly 6 decimal places. May be negative (credits).
+      examples: ["18.400000"]
+    BudgetAmount:
+      type: string
+      format: decimal
+      pattern: "^\\d{1,16}\\.\\d{2}$"
+      description: Budget size in USD with exactly 2 decimal places. Strictly positive.
+      examples: ["250.00"]
+    DisplayAmount:
+      type: string
+      format: decimal
+      pattern: "^-?\\d+\\.\\d{2}$"
+      description: Amount in the display currency, 2 decimal places. For display only.
+      examples: ["1545.60"]
+    Rate:
+      type: string
+      format: decimal
+      pattern: "^-?\\d{1,12}\\.\\d{6}$"
+      description: Display-currency units per USD.
+      examples: ["84.000000"]
+    LabelValue:
+      type: string
+      pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+      description: A label value (contracts/labels.md).
+    WindowSpec:
+      type: string
+      pattern: "^(today|yesterday|mtd|[1-9][0-9]{0,2}d|[0-9]{4}-[0-9]{2}-[0-9]{2},[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+
+    # ---- enums (values equal mlcost.models) ---------------------------------
+    CostType:
+      type: string
+      enum: [compute_cpu, compute_gpu, memory, storage, network, managed_service, shared, other]
+    AllocationSource:
+      type: string
+      enum: [opencost, aws_focus, gcp_billing, synthetic]
+    GroupByKey:
+      type: string
+      enum: [model, experiment, team, stage, env, cost_type, source]
+    Stage:
+      type: string
+      enum: [train, serve, eval, data-prep, notebook]
+    Env:
+      type: string
+      enum: [dev, staging, prod]
+    DisplayCurrency:
+      type: string
+      enum: [USD, INR]
+    ScopeType:
+      type: string
+      enum: [model, team, experiment, total]
+    Channel:
+      type: string
+      enum: [discord, slack, email]
+    EngineRunStatus:
+      type: string
+      enum: [running, ok, failed]
+
+    # ---- shared objects -----------------------------------------------------
+    Window:
+      type: object
+      additionalProperties: false
+      required: [start, end]
+      properties:
+        start: { type: string, format: date }
+        end: { type: string, format: date }
+    DisplayInfo:
+      type: object
+      additionalProperties: false
+      required: [currency, usd_to_display_rate]
+      properties:
+        currency: { $ref: "#/components/schemas/DisplayCurrency" }
+        usd_to_display_rate: { $ref: "#/components/schemas/Rate" }
+
+    # ---- costs --------------------------------------------------------------
+    CostRow:
+      type: object
+      additionalProperties: false
+      description: One grouped amount. Group-by keys not requested are null.
+      required: [model, experiment, team, stage, env, cost_type, source, amount_usd, amount_display]
+      properties:
+        model: { type: [string, "null"] }
+        experiment: { type: [string, "null"] }
+        team: { type: [string, "null"] }
+        stage: { type: [string, "null"] }
+        env: { type: [string, "null"] }
+        cost_type:
+          anyOf: [{ $ref: "#/components/schemas/CostType" }, { type: "null" }]
+        source:
+          anyOf: [{ $ref: "#/components/schemas/AllocationSource" }, { type: "null" }]
+        amount_usd: { $ref: "#/components/schemas/Money" }
+        amount_display: { $ref: "#/components/schemas/DisplayAmount" }
+    CostsResponse:
+      type: object
+      additionalProperties: false
+      required: [window, group_by, display, rows, total_usd, shared_usd, unallocated_usd, total_rows, limit, offset]
+      properties:
+        window: { $ref: "#/components/schemas/Window" }
+        group_by:
+          type: array
+          items: { $ref: "#/components/schemas/GroupByKey" }
+        display: { $ref: "#/components/schemas/DisplayInfo" }
+        rows:
+          type: array
+          items: { $ref: "#/components/schemas/CostRow" }
+        total_usd:
+          $ref: "#/components/schemas/Money"
+          description: All cost in the window and filters (not only this page).
+        shared_usd: { $ref: "#/components/schemas/Money" }
+        unallocated_usd: { $ref: "#/components/schemas/Money" }
+        total_rows: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1 }
+        offset: { type: integer, minimum: 0 }
+    TimeseriesPoint:
+      type: object
+      additionalProperties: false
+      required: [day, amount_usd, amount_display]
+      properties:
+        day: { type: string, format: date }
+        amount_usd: { $ref: "#/components/schemas/Money" }
+        amount_display: { $ref: "#/components/schemas/DisplayAmount" }
+    TimeseriesSeries:
+      type: object
+      additionalProperties: false
+      required: [model, experiment, team, stage, env, cost_type, source, points]
+      properties:
+        model: { type: [string, "null"] }
+        experiment: { type: [string, "null"] }
+        team: { type: [string, "null"] }
+        stage: { type: [string, "null"] }
+        env: { type: [string, "null"] }
+        cost_type:
+          anyOf: [{ $ref: "#/components/schemas/CostType" }, { type: "null" }]
+        source:
+          anyOf: [{ $ref: "#/components/schemas/AllocationSource" }, { type: "null" }]
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/TimeseriesPoint" }
+    TimeseriesResponse:
+      type: object
+      additionalProperties: false
+      required: [window, step, group_by, display, series]
+      properties:
+        window: { $ref: "#/components/schemas/Window" }
+        step: { type: string, enum: ["1d"] }
+        group_by:
+          type: array
+          items: { $ref: "#/components/schemas/GroupByKey" }
+        display: { $ref: "#/components/schemas/DisplayInfo" }
+        series:
+          type: array
+          items: { $ref: "#/components/schemas/TimeseriesSeries" }
+
+    # ---- models -------------------------------------------------------------
+    ModelSummary:
+      type: object
+      additionalProperties: false
+      required: [model, team, mtd_usd, mtd_display, last_activity]
+      properties:
+        model: { type: string }
+        team: { type: string }
+        mtd_usd: { $ref: "#/components/schemas/Money" }
+        mtd_display: { $ref: "#/components/schemas/DisplayAmount" }
+        last_activity: { type: [string, "null"], format: date }
+    ModelListResponse:
+      type: object
+      additionalProperties: false
+      required: [display, items, total_items, limit, offset]
+      properties:
+        display: { $ref: "#/components/schemas/DisplayInfo" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ModelSummary" }
+        total_items: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1 }
+        offset: { type: integer, minimum: 0 }
+    Breakdown:
+      type: object
+      additionalProperties: false
+      required: [key, amount_usd, amount_display]
+      properties:
+        key: { type: string }
+        amount_usd: { $ref: "#/components/schemas/Money" }
+        amount_display: { $ref: "#/components/schemas/DisplayAmount" }
+    ModelDetail:
+      type: object
+      additionalProperties: false
+      required: [model, window, display, total_usd, total_display, by_stage, by_cost_type, by_experiment, requests, cost_per_1k_requests_usd]
+      properties:
+        model: { type: string }
+        window: { $ref: "#/components/schemas/Window" }
+        display: { $ref: "#/components/schemas/DisplayInfo" }
+        total_usd: { $ref: "#/components/schemas/Money" }
+        total_display: { $ref: "#/components/schemas/DisplayAmount" }
+        by_stage:
+          type: array
+          items: { $ref: "#/components/schemas/Breakdown" }
+        by_cost_type:
+          type: array
+          items: { $ref: "#/components/schemas/Breakdown" }
+        by_experiment:
+          type: array
+          items: { $ref: "#/components/schemas/Breakdown" }
+        requests: { type: [integer, "null"], minimum: 0 }
+        cost_per_1k_requests_usd:
+          description: Serve-stage cost ÷ requests × 1000. Null when requests < 100.
+          anyOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }]
+
+    # ---- experiments --------------------------------------------------------
+    ExperimentCost:
+      type: object
+      additionalProperties: false
+      required: [model, experiment, team, cost_usd, cost_display, first_day, last_day, run_count, duration_seconds, latest_run_id, metrics, metric_name, cost_per_metric_point_usd]
+      properties:
+        model: { type: string }
+        experiment: { type: string }
+        team: { type: string }
+        cost_usd: { $ref: "#/components/schemas/Money" }
+        cost_display: { $ref: "#/components/schemas/DisplayAmount" }
+        first_day: { type: string, format: date }
+        last_day: { type: string, format: date }
+        run_count: { type: integer, minimum: 0 }
+        duration_seconds: { type: [number, "null"] }
+        latest_run_id: { type: [string, "null"] }
+        metrics:
+          type: object
+          description: Latest value of each MLflow metric (model quality, not money).
+          additionalProperties: { type: number }
+        metric_name: { type: [string, "null"] }
+        cost_per_metric_point_usd:
+          description: cost_usd ÷ (metric − baseline). Null without a metric or an improvement.
+          anyOf: [{ $ref: "#/components/schemas/Money" }, { type: "null" }]
+    ExperimentListResponse:
+      type: object
+      additionalProperties: false
+      required: [display, items, total_items, limit, offset]
+      properties:
+        display: { $ref: "#/components/schemas/DisplayInfo" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ExperimentCost" }
+        total_items: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1 }
+        offset: { type: integer, minimum: 0 }
+
+    # ---- budgets ------------------------------------------------------------
+    Budget:
+      type: object
+      additionalProperties: false
+      required: [id, scope_type, scope_value, period, amount_usd, thresholds, channels]
+      properties:
+        id: { $ref: "#/components/schemas/LabelValue" }
+        scope_type: { $ref: "#/components/schemas/ScopeType" }
+        scope_value: { type: string, description: "A label value, or 'all' for scope_type total." }
+        period: { type: string, enum: [monthly] }
+        amount_usd: { $ref: "#/components/schemas/BudgetAmount" }
+        thresholds:
+          type: array
+          description: Percentages of amount_usd, sorted and unique.
+          items: { type: integer, minimum: 1, maximum: 1000 }
+        channels:
+          type: array
+          items: { $ref: "#/components/schemas/Channel" }
+    BudgetStatus:
+      type: object
+      additionalProperties: false
+      required: [budget, period_start, period_end, spent_usd, forecast_usd, pct_spent, pct_forecast, breached_thresholds]
+      properties:
+        budget: { $ref: "#/components/schemas/Budget" }
+        period_start: { type: string, format: date }
+        period_end: { type: string, format: date }
+        spent_usd: { $ref: "#/components/schemas/Money" }
+        forecast_usd: { $ref: "#/components/schemas/Money" }
+        pct_spent: { type: number, description: "Percent of amount_usd spent (ratio, 2 places)." }
+        pct_forecast: { type: number, description: "Forecast as percent of amount_usd." }
+        breached_thresholds:
+          type: array
+          items: { type: integer }
+    BudgetListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/BudgetStatus" }
+
+    # ---- data quality -------------------------------------------------------
+    UnallocatedByReason:
+      type: object
+      additionalProperties: false
+      required: [reason, amount_usd, amount_display]
+      properties:
+        reason: { type: string }
+        amount_usd: { $ref: "#/components/schemas/Money" }
+        amount_display: { $ref: "#/components/schemas/DisplayAmount" }
+    UnallocatedOffender:
+      type: object
+      additionalProperties: false
+      required: [reason, source, namespace, resource, amount_usd, amount_display]
+      properties:
+        reason: { type: string }
+        source: { $ref: "#/components/schemas/AllocationSource" }
+        namespace: { type: string }
+        resource: { type: string }
+        amount_usd: { $ref: "#/components/schemas/Money" }
+        amount_display: { $ref: "#/components/schemas/DisplayAmount" }
+    UnallocatedResponse:
+      type: object
+      additionalProperties: false
+      required: [window, display, total_usd, unallocated_usd, unallocated_ratio, by_reason, top_offenders]
+      properties:
+        window: { $ref: "#/components/schemas/Window" }
+        display: { $ref: "#/components/schemas/DisplayInfo" }
+        total_usd: { $ref: "#/components/schemas/Money" }
+        unallocated_usd: { $ref: "#/components/schemas/Money" }
+        unallocated_ratio: { type: [number, "null"], description: "Null when total_usd is zero." }
+        by_reason:
+          type: array
+          items: { $ref: "#/components/schemas/UnallocatedByReason" }
+        top_offenders:
+          type: array
+          items: { $ref: "#/components/schemas/UnallocatedOffender" }
+
+    # ---- operations ---------------------------------------------------------
+    RunTriggerResponse:
+      type: object
+      additionalProperties: false
+      required: [status, message]
+      properties:
+        status: { type: string, enum: [accepted] }
+        message: { type: string }
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok] }
+    ReadinessResponse:
+      type: object
+      additionalProperties: false
+      required: [status, database, last_engine_run_status, last_engine_run_finished_at]
+      properties:
+        status: { type: string, enum: [ready, not_ready] }
+        database: { type: boolean }
+        last_engine_run_status:
+          anyOf: [{ $ref: "#/components/schemas/EngineRunStatus" }, { type: "null" }]
+        last_engine_run_finished_at: { type: [string, "null"], format: date-time }
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [detail]
+      properties:
+        detail: { type: string }
+    ValidationErrorResponse:
+      type: object
+      description: FastAPI's standard 422 body.
+      required: [detail]
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            required: [loc, msg, type]
+            properties:
+              loc:
+                type: array
+                items:
+                  anyOf: [{ type: string }, { type: integer }]
+              msg: { type: string }
+              type: { type: string }

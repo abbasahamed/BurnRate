@@ -1,0 +1,26 @@
+# BurnRate budgets (contract: BUILD_PLAN section 8.6, mlcost.config.BudgetsFile).
+# Copy to budgets.yaml (git-ignored). Amounts are USD with at most 2 decimal places.
+# scope_type: model | team | experiment | total (total needs scope_value: all)
+# thresholds: percentages of amount_usd (default [50, 80, 100])
+# channels:   discord | slack | email
+
+budgets:
+  - id: growth-team
+    scope_type: team
+    scope_value: growth
+    amount_usd: 250
+    thresholds: [50, 80, 100]
+    channels: [discord]
+  - id: churn-predictor
+    scope_type: model
+    scope_value: churn-predictor
+    amount_usd: 120
+    channels: [discord, email]
+  - id: total
+    scope_type: total
+    scope_value: all
+    amount_usd: 600
+
+anomaly:
+  spike_factor: 2.0              # yesterday > 2x the 7-day median
+  min_daily_usd: 1.0             # ignore tiny models
