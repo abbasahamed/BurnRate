@@ -1,0 +1,98 @@
+# ---------------------------------------------------------------------------
+# BurnRate .gitignore
+# ---------------------------------------------------------------------------
+
+# Internal planning documents (kept local, never published)
+docs/BUILD_PLAN.md
+
+# Secrets and credentials: never commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*service-account*.json
+*.kubeconfig
+kubeconfig
+kubeconfig.*
+.kube/
+secrets/
+*.secret.yaml
+*.secret.yml
+
+# Billing exports and generated data
+/data/
+*.parquet
+*.csv.gz
+# Small hand-written fixtures and golden datasets are allowed under tests/
+!tests/golden/**/*.parquet
+!tests/fixtures/**/*.parquet
+!tests/unit/fixtures/**/*.parquet
+
+# Terraform state and caches
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.example.tfvars
+.terraform/
+.terraform.lock.hcl.bak
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Local tracker configs (the committed versions are *.example.yaml)
+/mlcost.yaml
+/budgets.yaml
+
+# Helm
+deploy/helm/*/charts/*.tgz
+*.tgz
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+env/
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# Tooling caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Docs build output
+/site/
+
+# Port-forward pid files and logs from the Makefile
+.forward.pid
+*.pid
+*.log
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
+
+# Local AI-tool state (never shared)
+.claude/settings.local.json
