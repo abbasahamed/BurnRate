@@ -27,10 +27,8 @@ secrets/
 /data/
 *.parquet
 *.csv.gz
-# Small hand-written fixtures and golden datasets are allowed under tests/
+# Small hand-written golden datasets are allowed (BUILD_PLAN: tests/golden/ only)
 !tests/golden/**/*.parquet
-!tests/fixtures/**/*.parquet
-!tests/unit/fixtures/**/*.parquet
 
 # Terraform state and caches
 *.tfstate

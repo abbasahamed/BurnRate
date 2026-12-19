@@ -169,7 +169,7 @@ def test_budget_channels_check_equals_channel_enum() -> None:
 
 def test_label_pattern_in_sql_checks_equals_the_python_pattern() -> None:
     label_patterns = [p for p in schema_regex_literals() if p.startswith("^[a-z0-9]")]
-    assert len(label_patterns) == 3  # model, experiment, team
+    assert len(label_patterns) == 5  # model, experiment, team, budget id, budget scope_value
     assert set(label_patterns) == {m.LABEL_VALUE_PATTERN}
 
 
@@ -193,6 +193,7 @@ def test_schema_is_idempotent_by_construction() -> None:
         "CREATE TABLE IF NOT EXISTS ",
         "CREATE INDEX IF NOT EXISTS ",
         "CREATE OR REPLACE VIEW ",
+        "CREATE OR REPLACE FUNCTION ",
     )
     assert len(creates) > 10
     for statement in creates:

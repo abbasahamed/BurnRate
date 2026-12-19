@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS k8s_allocations (
     cluster           TEXT NOT NULL,
     namespace         TEXT NOT NULL,
     pod               TEXT NOT NULL,                 -- '__idle__' for OpenCost idle rows
-    node              TEXT,
+    node              TEXT NOT NULL DEFAULT '',      -- part of the key: one idle row per node ('' if unknown)
     provider_id       TEXT,                          -- node providerID; joins cost_line_items.resource_id
     controller_kind   TEXT,
     controller        TEXT,
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS k8s_allocations (
     total_cost        NUMERIC(18,6) NOT NULL DEFAULT 0,  -- OpenCost's own total, kept for audit only
     provisional       BOOLEAN NOT NULL DEFAULT FALSE,    -- TRUE while the UTC day is still in progress
     ingested_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (day, cluster, namespace, pod)
+    PRIMARY KEY (day, cluster, namespace, pod, node)
 );
 CREATE INDEX IF NOT EXISTS k8s_allocations_day_provider_idx
     ON k8s_allocations (day, provider_id);
@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS cost_line_items (
     CONSTRAINT cost_line_items_billing_currency_chk
         CHECK (billing_currency ~ '^[A-Z]{3}$'),
     CONSTRAINT cost_line_items_period_chk
-        CHECK (charge_period_end >= charge_period_start),
+        CHECK (charge_period_end > charge_period_start),  -- end is exclusive; zero length has no day
     CONSTRAINT cost_line_items_row_hash_chk
         CHECK (row_hash ~ '^[0-9a-f]{64}$')
 );
@@ -257,6 +257,8 @@ CREATE TABLE IF NOT EXISTS unallocated_details (
 -- ----------------------------------------------------------------------------
 -- Budgets (synced from budgets.yaml)
 -- ----------------------------------------------------------------------------
+-- Sorting and de-duplicating thresholds is canonicalisation done by mlcost.models.Budget before
+-- sync (task 3.4); the CHECKs reject only what that model could never represent.
 CREATE TABLE IF NOT EXISTS budgets (
     id                TEXT PRIMARY KEY,
     scope_type        TEXT NOT NULL,
@@ -265,16 +267,40 @@ CREATE TABLE IF NOT EXISTS budgets (
     amount_usd        NUMERIC(18,2) NOT NULL,
     thresholds        INT[] NOT NULL DEFAULT '{50,80,100}',
     channels          TEXT[] NOT NULL DEFAULT '{}',
+    CONSTRAINT budgets_id_chk CHECK (id ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
+    CONSTRAINT budgets_scope_value_chk
+        CHECK (scope_type = 'total' OR scope_value ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
     CONSTRAINT budgets_scope_type_chk
         CHECK (scope_type IN ('model', 'team', 'experiment', 'total')),
     CONSTRAINT budgets_period_chk CHECK (period IN ('monthly')),
     CONSTRAINT budgets_amount_chk CHECK (amount_usd > 0),
     CONSTRAINT budgets_total_scope_chk CHECK (scope_type <> 'total' OR scope_value = 'all'),
     CONSTRAINT budgets_thresholds_chk
-        CHECK (cardinality(thresholds) > 0 AND 1 <= ALL (thresholds) AND 1000 >= ALL (thresholds)),
+        CHECK (cardinality(thresholds) > 0 AND array_position(thresholds, NULL) IS NULL
+               AND 1 <= ALL (thresholds) AND 1000 >= ALL (thresholds)),
     CONSTRAINT budgets_channels_chk
         CHECK (channels <@ ARRAY['discord', 'slack', 'email']::TEXT[])
 );
+
+
+-- ============================================================================
+-- FUNCTIONS
+-- ============================================================================
+
+-- Banker's rounding, identical to mlcost.models.to_money. PostgreSQL's ROUND(numeric) rounds
+-- ties away from zero, so money derived in SQL must use this instead. Ties differ only when
+-- the truncated value is even, where half-even keeps it (rounds toward zero).
+CREATE OR REPLACE FUNCTION mlcost_round_half_even(value NUMERIC, places INTEGER)
+RETURNS NUMERIC
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$
+    SELECT CASE
+        WHEN abs(scaled - trunc(scaled)) = 0.5 AND mod(trunc(scaled), 2) = 0
+            THEN round(trunc(scaled) / power(10::NUMERIC, places), places)
+        ELSE round(value, places)
+    END
+    FROM (SELECT value * power(10::NUMERIC, places) AS scaled) AS s
+$$;
 
 
 -- ============================================================================
@@ -318,10 +344,11 @@ WHERE ac.day >= b.month_start
 GROUP BY b.month_start, ac.model, ac.team;
 
 
--- Cost per experiment joined with MLflow runs. Experiments are matched by name
--- (ml-experiment label = MLflow experiment name, contracts/labels.md). Metrics come from the
--- latest run of the experiment. Cost per metric point needs a configured metric and baseline,
--- so the API computes it from these columns.
+-- Cost per experiment joined with MLflow runs. Runs are matched by experiment name AND model
+-- (ml-experiment label = MLflow experiment name, run tag ml-model = model; contracts/labels.md),
+-- so two models sharing an experiment name never see each other's runs. Runs without an
+-- ml-model tag are not attributed. Metrics come from the model's latest run of the experiment.
+-- Cost per metric point needs a configured metric and baseline, so the API computes it.
 CREATE OR REPLACE VIEW v_experiment_cost AS
 WITH cost AS (
     SELECT
@@ -338,20 +365,24 @@ WITH cost AS (
 run_stats AS (
     SELECT
         experiment_name,
+        model,
         COUNT(*)        AS run_count,
         MIN(start_time) AS first_start_time,
         MAX(end_time)   AS last_end_time
     FROM ml_runs
-    GROUP BY experiment_name
+    WHERE model IS NOT NULL
+    GROUP BY experiment_name, model
 ),
 latest_run AS (
-    SELECT DISTINCT ON (experiment_name)
+    SELECT DISTINCT ON (experiment_name, model)
         experiment_name,
+        model,
         run_id  AS latest_run_id,
         status  AS latest_run_status,
         metrics AS latest_metrics
     FROM ml_runs
-    ORDER BY experiment_name, end_time DESC NULLS LAST, start_time DESC NULLS LAST, run_id
+    WHERE model IS NOT NULL
+    ORDER BY experiment_name, model, end_time DESC NULLS LAST, start_time DESC NULLS LAST, run_id
 )
 SELECT
     c.model,
@@ -368,8 +399,8 @@ SELECT
     lr.latest_run_status,
     COALESCE(lr.latest_metrics, '{}'::jsonb)                         AS latest_metrics
 FROM cost AS c
-LEFT JOIN run_stats  AS rs ON rs.experiment_name = c.experiment
-LEFT JOIN latest_run AS lr ON lr.experiment_name = c.experiment;
+LEFT JOIN run_stats  AS rs ON rs.experiment_name = c.experiment AND rs.model = c.model
+LEFT JOIN latest_run AS lr ON lr.experiment_name = c.experiment AND lr.model = c.model;
 
 
 -- Serving cost per 1,000 requests per model per day. Serve cost includes shared cost spread
@@ -387,7 +418,7 @@ SELECT
     s.serve_cost_usd,
     u.requests,
     CASE
-        WHEN u.requests >= 100 THEN ROUND(s.serve_cost_usd * 1000 / u.requests, 6)
+        WHEN u.requests >= 100 THEN mlcost_round_half_even(s.serve_cost_usd * 1000 / u.requests, 6)
     END AS cost_per_1k_requests_usd
 FROM serve AS s
 JOIN model_usage AS u ON u.day = s.day AND u.model = s.model;

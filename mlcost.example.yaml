@@ -2,13 +2,15 @@
 # Copy to mlcost.yaml (git-ignored). Every key can be overridden by an environment variable:
 # MLCOST_<KEY>, nested keys joined with "__", e.g. MLCOST_ENGINE__SHARED_POLICY=even.
 #
-# Secrets: set database_url and admin_token through the environment (MLCOST_DATABASE_URL,
-# MLCOST_ADMIN_TOKEN) from a Kubernetes Secret. The URL below is the local kind default only.
+# Secrets never go in this file (load_config refuses them): set MLCOST_DATABASE_URL and
+# MLCOST_ADMIN_TOKEN in the environment, from a Kubernetes Secret, e.g.
+#   export MLCOST_DATABASE_URL=postgresql://mlcost@postgres:5432/mlcost
+# Money values are quoted strings or integers: an unquoted decimal is a binary float and is
+# rejected rather than silently rounded.
 
 cluster: kind-mlcost
 display_currency: INR          # INR or USD (display only; storage is always USD)
-usd_to_inr: 84.0               # set by you; a documented display assumption, not a live rate
-database_url: postgresql://mlcost:mlcost@postgres:5432/mlcost
+usd_to_inr: "84.00"            # set by you; a documented display assumption, not a live rate
 
 sources:
   opencost:
@@ -41,7 +43,7 @@ engine:
   use_effective_cost: true       # EffectiveCost (after discounts) instead of BilledCost
   reconcile_nodes: true
   lookback_days: 3               # re-allocate the last N days each run (late billing data)
-  conservation_tolerance_usd: 0.01
+  conservation_tolerance_usd: "0.01"   # at most 0.01 (the invariant's limit); stricter is fine
 
 experiments:
   quality_metric: val_auc        # MLflow metric for "cost per metric point"

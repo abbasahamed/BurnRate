@@ -17,7 +17,13 @@ EXAMPLE = REPO_ROOT / "mlcost.example.yaml"
 BUDGETS_EXAMPLE = REPO_ROOT / "budgets.example.yaml"
 
 
-def test_example_config_loads_with_the_documented_values(isolated_env: Path) -> None:
+@pytest.fixture
+def db_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The database URL, which only the environment may supply."""
+    monkeypatch.setenv("MLCOST_DATABASE_URL", "postgresql://mlcost@postgres:5432/mlcost")
+
+
+def test_example_config_loads_with_the_documented_values(isolated_env: Path, db_env: None) -> None:
     cfg = load_config(EXAMPLE)
     assert cfg.cluster == "kind-mlcost"
     assert cfg.display_currency is DisplayCurrency.INR
@@ -34,9 +40,8 @@ def test_defaults_match_the_example_file(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The code defaults and mlcost.example.yaml must not drift apart."""
-    monkeypatch.setenv("MLCOST_DATABASE_URL", "postgresql://mlcost:mlcost@postgres:5432/mlcost")
+    monkeypatch.setenv("MLCOST_DATABASE_URL", "postgresql://mlcost@postgres:5432/mlcost")
     from_defaults = load_config().model_dump(mode="json", exclude={"database_url"})
-    monkeypatch.delenv("MLCOST_DATABASE_URL")
     from_example = load_config(EXAMPLE).model_dump(mode="json", exclude={"database_url"})
     from_defaults["sources"]["aws_focus"]["uri"] = from_example["sources"]["aws_focus"]["uri"]
     for key in ("project", "dataset", "table"):
@@ -57,13 +62,16 @@ def test_environment_overrides_yaml(isolated_env: Path, monkeypatch: pytest.Monk
 
 def test_secrets_never_appear_in_repr(isolated_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MLCOST_ADMIN_TOKEN", "super-secret-token")
+    monkeypatch.setenv("MLCOST_DATABASE_URL", "postgresql://mlcost:db-secret@postgres/mlcost")
     cfg = load_config(EXAMPLE)
     rendered = repr(cfg) + str(cfg) + cfg.model_dump_json()
     assert "super-secret-token" not in rendered
-    assert "mlcost:mlcost@" not in rendered
+    assert "db-secret" not in rendered
 
 
-def test_config_path_from_environment(isolated_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_config_path_from_environment(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch, db_env: None
+) -> None:
     monkeypatch.setenv("MLCOST_CONFIG", str(EXAMPLE))
     assert load_config().cluster == "kind-mlcost"
 
@@ -100,11 +108,10 @@ def _write(tmp: Path, data: object) -> Path:
     ],
 )
 def test_invalid_config_is_rejected(
-    isolated_env: Path, patch: dict[str, object], message: str
+    isolated_env: Path, db_env: None, patch: dict[str, object], message: str
 ) -> None:
-    data: dict[str, object] = {"database_url": "postgresql://x@y/z", **patch}
     with pytest.raises(ValidationError, match=message):
-        load_config(_write(isolated_env, data))
+        load_config(_write(isolated_env, patch))
 
 
 def test_top_level_must_be_a_mapping(isolated_env: Path) -> None:
@@ -112,7 +119,7 @@ def test_top_level_must_be_a_mapping(isolated_env: Path) -> None:
         load_config(_write(isolated_env, ["not", "a", "mapping"]))
 
 
-def test_display_rate(isolated_env: Path) -> None:
+def test_display_rate(isolated_env: Path, db_env: None) -> None:
     cfg = load_config(EXAMPLE)
     assert cfg.usd_to_display_rate() == Decimal("84.000000")
     assert cfg.usd_to_display_rate(DisplayCurrency.USD) == Decimal(1)

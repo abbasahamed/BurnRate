@@ -42,7 +42,7 @@ def test_to_money_rejects_non_amounts(bad: object) -> None:
 
 
 def test_money_field_accepts_exact_values_and_canonicalises_to_six_places() -> None:
-    assert make_allocated_cost(amount_usd=1.5).amount_usd == Decimal("1.500000")
+    assert make_allocated_cost(amount_usd=Decimal("1.5")).amount_usd == Decimal("1.500000")
     assert str(make_allocated_cost(amount_usd="2").amount_usd) == "2.000000"
     # Trailing zeros beyond 6 places do not change the value, so they are accepted.
     assert make_allocated_cost(amount_usd="0.1234560").amount_usd == Decimal("0.123456")
@@ -54,7 +54,7 @@ def test_money_field_never_rounds_silently() -> None:
 
 
 def test_money_field_rejects_results_of_float_arithmetic() -> None:
-    with pytest.raises(ValidationError, match="more than 6 decimal places"):
+    with pytest.raises(ValidationError, match="float is not accepted"):
         make_allocated_cost(amount_usd=0.1 + 0.2)  # 0.30000000000000004
 
 
@@ -132,7 +132,9 @@ def test_money_defaults_are_canonical_six_place_values() -> None:
 
 @pytest.mark.parametrize("huge", ["1E+40", "-1E+13", 10**30, 1e300])
 def test_huge_values_are_validation_errors_not_decimal_exceptions(huge: object) -> None:
-    with pytest.raises(ValidationError, match="integer digits"):
+    # Money fields refuse every float before looking at its size (BR-REVIEW-005).
+    expected = "float is not accepted" if isinstance(huge, float) else "integer digits"
+    with pytest.raises(ValidationError, match=expected):
         make_allocated_cost(amount_usd=huge)
     with pytest.raises(ValueError, match="integer digits"):
         to_money(huge)  # type: ignore[arg-type]

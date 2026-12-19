@@ -20,6 +20,7 @@ from typing import Any
 
 import psycopg
 import pytest
+from psycopg import sql
 
 POSTGRES_IMAGE = "postgres:17"
 EXTERNAL_URL_ENV = "MLCOST_TEST_POSTGRES_URL"
@@ -49,13 +50,15 @@ def database_url(postgres_server_url: str) -> Iterator[str]:
     """URL of a fresh, empty database dropped after the test."""
     name = f"t_{uuid.uuid4().hex[:12]}"
     with psycopg.connect(postgres_server_url, autocommit=True) as admin:
-        admin.execute(f'CREATE DATABASE "{name}"'.encode())
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     base, _, _ = postgres_server_url.rpartition("/")
     try:
         yield f"{base}/{name}"
     finally:
         with psycopg.connect(postgres_server_url, autocommit=True) as admin:
-            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'.encode())
+            admin.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+            )
 
 
 @pytest.fixture

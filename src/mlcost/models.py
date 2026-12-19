@@ -227,12 +227,15 @@ BUDGET_JSON_PATTERN: Final = r"^\d{1,16}\.\d{2}$"
 DISPLAY_JSON_PATTERN: Final = r"^-?\d+\.\d{2}$"
 
 
-def _coerce_decimal(value: object) -> Decimal:
+def _coerce_decimal(value: object, *, allow_float: bool = False) -> Decimal:
     """Convert an input to Decimal without ever doing float arithmetic.
 
     ``bool`` is rejected (it is an ``int`` subclass and never a meaningful amount). ``float`` is
-    converted through ``repr``, its shortest exact round-trip form. Every rejection is a
-    ``ValueError`` so pydantic reports it as a ``ValidationError``.
+    rejected unless ``allow_float``: a binary float (a Python float, a JSON number with a
+    fraction, an unquoted YAML decimal) may already have lost digits, and no conversion can
+    recover them. Only :func:`to_money` accepts floats, as the explicit collector boundary; it
+    converts through ``repr``. Every rejection is a ``ValueError`` so pydantic reports it as a
+    ``ValidationError``.
     """
     if isinstance(value, bool):
         raise ValueError("a boolean is not a decimal amount")
@@ -241,6 +244,11 @@ def _coerce_decimal(value: object) -> Decimal:
     elif isinstance(value, int):
         result = Decimal(value)
     elif isinstance(value, float):
+        if not allow_float:
+            raise ValueError(
+                "a float is not accepted as an exact decimal (binary floats lose digits); "
+                "pass a string or Decimal, or convert explicitly with mlcost.models.to_money"
+            )
         result = Decimal(repr(value))
     elif isinstance(value, str):
         try:
@@ -260,10 +268,14 @@ def to_money(value: Decimal | int | str | float) -> Decimal:
     This is the **only** sanctioned way to lose precision on a money value. Use it at
     boundaries (parsing OpenCost floats, dividing a shared pool) and nowhere implicitly.
     """
-    amount = _coerce_decimal(value)
+    amount = _coerce_decimal(value, allow_float=True)
+    too_big = ValueError(f"{amount} exceeds {MONEY_MAX_INTEGER_DIGITS} integer digits")
     if amount and amount.adjusted() >= MONEY_MAX_INTEGER_DIGITS:
-        raise ValueError(f"{amount} exceeds {MONEY_MAX_INTEGER_DIGITS} integer digits")
-    return amount.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
+        raise too_big  # checked first: quantize() raises InvalidOperation on huge values
+    rounded = amount.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_EVEN)
+    if rounded and rounded.adjusted() >= MONEY_MAX_INTEGER_DIGITS:
+        raise too_big  # rounding carried into a 13th integer digit
+    return rounded
 
 
 def to_display_amount(amount_usd: Decimal, usd_to_display_rate: Decimal) -> Decimal:
@@ -302,8 +314,10 @@ def _exact_places(
 
 _money = _exact_places(MONEY_PLACES, MONEY_QUANTUM, MONEY_MAX_INTEGER_DIGITS)
 _budget = _exact_places(BUDGET_PLACES, BUDGET_QUANTUM, 16)
-_quantity6 = _exact_places(6, Decimal("0.000001"), 18)
-_quantity2 = _exact_places(2, Decimal("0.01"), 22)
+_display = _exact_places(DISPLAY_PLACES, DISPLAY_QUANTUM, 18)
+_quantity_18_6 = _exact_places(6, Decimal("0.000001"), 12)
+_quantity_24_6 = _exact_places(6, Decimal("0.000001"), 18)
+_quantity_24_2 = _exact_places(2, Decimal("0.01"), 22)
 
 
 def _fixed_point(value: Decimal) -> str:
@@ -336,6 +350,7 @@ BudgetAmount = Annotated[
 
 DisplayAmount = Annotated[
     Decimal,
+    BeforeValidator(_display),
     PlainSerializer(_fixed_point, return_type=str, when_used="json"),
     WithJsonSchema(
         {"type": "string", "format": "decimal", "pattern": DISPLAY_JSON_PATTERN},
@@ -356,10 +371,13 @@ Rate = Annotated[
 ]
 """An exchange rate (display units per USD), up to 6 places, strictly positive."""
 
-Quantity = Annotated[Decimal, BeforeValidator(_quantity6)]
-"""Usage quantity, ``NUMERIC(18,6)`` / ``NUMERIC(24,6)``."""
+Quantity = Annotated[Decimal, BeforeValidator(_quantity_18_6)]
+"""Kubernetes usage quantity (core-hours, GPU-hours), ``NUMERIC(18,6)``."""
 
-ByteHours = Annotated[Decimal, BeforeValidator(_quantity2)]
+LargeQuantity = Annotated[Decimal, BeforeValidator(_quantity_24_6)]
+"""Billing usage quantity (``consumed_quantity``), ``NUMERIC(24,6)``."""
+
+ByteHours = Annotated[Decimal, BeforeValidator(_quantity_24_2)]
 """RAM byte-hours, ``NUMERIC(24,2)``."""
 
 UtcDatetime = Annotated[AwareDatetime, AfterValidator(lambda dt: dt.astimezone(UTC))]
@@ -406,7 +424,7 @@ class K8sAllocation(ContractModel):
     cluster: str = Field(min_length=1)
     namespace: str = Field(min_length=1)
     pod: str = Field(min_length=1)  # IDLE_POD for idle rows
-    node: str | None = None
+    node: str = ""  # part of the identity: one idle row per node; "" when OpenCost gives none
     provider_id: str | None = None
     controller_kind: str | None = None
     controller: str | None = None
@@ -456,7 +474,7 @@ class CostLineItem(ContractModel):
     resource_name: str | None = None
     region_id: str | None = None
     sku_id: str | None = None
-    consumed_quantity: Quantity | None = None
+    consumed_quantity: LargeQuantity | None = None
     consumed_unit: str | None = None
     tags: dict[str, str] = Field(default_factory=dict)
     row_hash: Sha256Hex
@@ -481,8 +499,11 @@ class CostLineItem(ContractModel):
 
     @model_validator(mode="after")
     def _period_order(self) -> Self:
-        if self.charge_period_end < self.charge_period_start:
-            raise ValueError("charge_period_end is before charge_period_start")
+        if self.charge_period_end <= self.charge_period_start:
+            raise ValueError(
+                "charge_period_end must be after charge_period_start (the end is exclusive; "
+                "a zero-length period has no day to book its cost on)"
+            )
         return self
 
 
@@ -680,6 +701,24 @@ class BudgetStatus(ContractModel):
 # =============================================================================
 
 
+class AllocationResult(ContractModel):
+    """What ``engine.allocate.allocate`` returns for one UTC day.
+
+    ``facts`` become the day's ``allocated_costs`` rows and ``details`` its
+    ``unallocated_details`` rows, written by the runner in one transaction, so it never has to
+    reconstruct attribution. ``conservation_input_usd`` is ``input(day)`` as the engine
+    computed it (``contracts/metrics.md``); ``invariants.check_conservation`` recomputes it
+    independently instead of trusting it. ``warnings`` are human-readable notes such as
+    reconciliation factors outside ``[0.5, 2]``.
+    """
+
+    day: date
+    facts: list[AllocatedCost]
+    details: list[UnallocatedDetail] = Field(default_factory=list)
+    conservation_input_usd: Money
+    warnings: list[str] = Field(default_factory=list)
+
+
 class CollectResult(ContractModel):
     """What one collector run did. Returned by ``Collector.collect``."""
 
@@ -794,6 +833,13 @@ class CostGroup(ContractModel):
     env: str | None = None
     cost_type: CostType | None = None
     source: Source | None = None
+
+    @field_validator("source")
+    @classmethod
+    def _allocation_source(cls, value: Source | None) -> Source | None:
+        if value is not None and value not in ALLOCATION_SOURCES:
+            raise ValueError(f"{value!r} cannot be an allocation source")
+        return value
 
 
 class CostRow(CostGroup):

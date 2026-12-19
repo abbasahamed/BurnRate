@@ -9,9 +9,12 @@ The schema here is the typed form of ``mlcost.example.yaml`` (BUILD_PLAN section
    ``./mlcost.yaml`` when it exists.
 3. Defaults below (they equal ``mlcost.example.yaml``).
 
-Secrets (``database_url``, ``admin_token``) should come from the environment, populated from a
-Kubernetes Secret, never from a committed file. They are :class:`pydantic.SecretStr`, so they
-never appear in ``repr`` output or logs.
+Secrets (``database_url``, ``admin_token``) come only from the environment, populated from a
+Kubernetes Secret: :func:`load_config` refuses them in the YAML file. They are
+:class:`pydantic.SecretStr`, so they never appear in ``repr`` output or logs.
+
+Money values in YAML must be quoted strings or integers (``"0.01"``, not ``0.01``): an unquoted
+decimal is parsed as a binary float and is rejected rather than silently rounded.
 
 Budget loading and syncing to the ``budgets`` table belong to task 3.4.
 """
@@ -97,6 +100,10 @@ class SourcesConfig(_Section):
     prom_usage: PromUsageSourceConfig = Field(default_factory=PromUsageSourceConfig)
 
 
+MAX_CONSERVATION_TOLERANCE_USD = Decimal("0.01")
+SECRET_KEYS = ("database_url", "admin_token")
+
+
 class EngineConfig(_Section):
     """Allocation engine settings (BUILD_PLAN section 9)."""
 
@@ -108,7 +115,10 @@ class EngineConfig(_Section):
     use_effective_cost: bool = True
     reconcile_nodes: bool = True
     lookback_days: int = Field(default=3, ge=0, le=31)
-    conservation_tolerance_usd: Money = Field(default=Decimal("0.010000"), ge=0)
+    # The invariant allows at most one cent of daily drift (AGENTS.md); stricter is fine.
+    conservation_tolerance_usd: Money = Field(
+        default=Decimal("0.010000"), ge=0, le=MAX_CONSERVATION_TOLERANCE_USD
+    )
 
     @model_validator(mode="after")
     def _disjoint_namespaces(self) -> Self:
@@ -180,6 +190,12 @@ def load_config(path: Path | str | None = None) -> MlcostConfig:
         if not isinstance(loaded, dict):
             raise ValueError(f"{config_path} must contain a YAML mapping at the top level")
         data = loaded
+        for key in SECRET_KEYS:
+            if key in data:  # never echo the value
+                raise ValueError(
+                    f"{config_path}: {key} must come from the environment "
+                    f"(MLCOST_{key.upper()}), never from the YAML file"
+                )
     elif explicit:
         raise FileNotFoundError(f"config file not found: {config_path}")
     return MlcostConfig(**data)

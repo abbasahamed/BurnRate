@@ -61,8 +61,13 @@ After normalisation every stored key is the canonical hyphenated form shown in t
   rows), unless it is idle or system cost, which goes to the shared pool.
 - An `ml-model` value that breaks the value pattern is treated as missing, with reason
   `invalid_label`, so a typo never creates a phantom model.
-- `ml-experiment` links cost to an MLflow experiment **by name**. If it is missing but
-  `ml-run-id` matches an MLflow run, the engine fills the experiment from that run.
+- `ml-experiment` links cost to an MLflow experiment **by name and model**: a run counts for
+  an experiment's cost only when its MLflow experiment name equals the `ml-experiment` value
+  **and** its `ml-model` run tag equals the cost's model. Every MLflow run must therefore set
+  the `ml-model` tag; runs without it are not attributed. Two models may reuse an experiment
+  name without mixing their runs, but keeping experiment names unique across models is still
+  recommended for readability. If `ml-experiment` is missing but `ml-run-id` matches an
+  MLflow run, the engine fills the experiment from that run.
 - `ml-team`, `ml-stage` and `ml-env` are copied to `allocated_costs`. An invalid `ml-stage`
   or `ml-env` value is stored as an empty string, never rejected, so one bad label cannot
   fail an engine run.

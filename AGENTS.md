@@ -84,11 +84,14 @@ Quick references: @contracts/labels.md · @contracts/schema.sql · @contracts/me
 
 - Use the `Money` type from `mlcost.models` for every USD amount (6 decimal places; budgets
   are `BudgetAmount`, 2 places). It rejects values that do not fit exactly. It never rounds
-  silently.
+  silently. It also rejects every `float` (a JSON number with a fraction, an unquoted YAML
+  decimal): pass strings or `Decimal`.
 - Round only with `mlcost.models.to_money` (`ROUND_HALF_EVEN`), once, at the boundary where
   precision is lost (parsing an OpenCost float, dividing a shared pool).
-- Convert external floats with `Decimal(str(x))` / `to_money(x)`, never `Decimal(x)`. Never do
-  arithmetic on floats and then convert.
+- Convert external floats with `to_money(x)`, the one place a float is accepted, never
+  `Decimal(x)`. Never do arithmetic on floats and then convert.
+- Money derived in SQL is rounded with `mlcost_round_half_even(value, 6)`, never `ROUND`
+  (which rounds ties away from zero).
 - When splitting an amount, use the largest-remainder method so the parts sum exactly to the
   whole.
 - In JSON, money is a fixed-point string (`"12.500000"`). Display-currency amounts

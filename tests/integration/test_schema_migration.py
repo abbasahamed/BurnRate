@@ -10,6 +10,7 @@ from typing import Any
 
 import psycopg
 import pytest
+from psycopg import sql
 from typer.testing import CliRunner
 
 from mlcost.cli import app
@@ -62,7 +63,7 @@ def _catalog(conn: psycopg.Connection[Any]) -> dict[str, list[tuple[Any, ...]]]:
         "views": """SELECT viewname, definition FROM pg_views
                      WHERE schemaname = 'public' ORDER BY 1""",
     }
-    return {name: conn.execute(sql).fetchall() for name, sql in queries.items()}
+    return {name: conn.execute(query).fetchall() for name, query in queries.items()}
 
 
 # ----------------------------------------------------------------------------- migration
@@ -322,24 +323,26 @@ def test_utc_day_index_is_usable(conn: psycopg.Connection[Any]) -> None:
 @pytest.mark.parametrize(
     ("values", "constraint"),
     [
-        ("('t', 'total', 'everything', 1, '{50}', '{}')", "budgets_total_scope_chk"),
-        ("('t', 'team', 'growth', 0, '{50}', '{}')", "budgets_amount_chk"),
-        ("('t', 'team', 'growth', 1, '{0}', '{}')", "budgets_thresholds_chk"),
-        ("('t', 'team', 'growth', 1, '{}', '{}')", "budgets_thresholds_chk"),
-        ("('t', 'team', 'growth', 1, '{50}', '{pager}')", "budgets_channels_chk"),
-        ("('t', 'org', 'growth', 1, '{50}', '{}')", "budgets_scope_type_chk"),
+        (("t", "total", "everything", 1, "{50}", "{}"), "budgets_total_scope_chk"),
+        (("t", "team", "growth", 0, "{50}", "{}"), "budgets_amount_chk"),
+        (("t", "team", "growth", 1, "{0}", "{}"), "budgets_thresholds_chk"),
+        (("t", "team", "growth", 1, "{}", "{}"), "budgets_thresholds_chk"),
+        (("t", "team", "growth", 1, "{50}", "{pager}"), "budgets_channels_chk"),
+        (("t", "org", "growth", 1, "{50}", "{}"), "budgets_scope_type_chk"),
     ],
 )
 def test_budgets_rejects_invalid_rows(
-    conn: psycopg.Connection[Any], values: str, constraint: str
+    conn: psycopg.Connection[Any], values: tuple[object, ...], constraint: str
 ) -> None:
-    sql = (
-        "INSERT INTO budgets (id, scope_type, scope_value, amount_usd, thresholds, channels) "
-        f"VALUES {values}"
-    )
     with pytest.raises(psycopg.errors.CheckViolation) as excinfo:
-        conn.execute(sql.encode())
+        conn.execute(BUDGET_INSERT, values)
     assert excinfo.value.diag.constraint_name == constraint
+
+
+BUDGET_INSERT = (
+    "INSERT INTO budgets (id, scope_type, scope_value, amount_usd, thresholds, channels) "
+    "VALUES (%s, %s, %s, %s, %s::int[], %s::text[])"
+)
 
 
 # ----------------------------------------------------------------------------- views
@@ -554,7 +557,11 @@ def test_views_return_decimals_never_floats(
         ("v_unallocated_share", "unallocated_ratio"),
     ]:
         values = [
-            r[0] for r in conn.execute(f"SELECT {column} FROM {view}".encode()) if r[0] is not None
+            r[0]
+            for r in conn.execute(
+                sql.SQL("SELECT {} FROM {}").format(sql.Identifier(column), sql.Identifier(view))
+            )
+            if r[0] is not None
         ]
         assert values, view
         assert all(isinstance(v, Decimal) for v in values), view

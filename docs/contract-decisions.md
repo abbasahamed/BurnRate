@@ -23,7 +23,7 @@ add a section at the bottom.
 | 12 | Free-text `source`, `scope_type`, `charge_category`, `stage`, `env`, `channels` | Typos would silently create new categories. | Python `StrEnum`s plus named SQL `CHECK` constraints; contract tests keep the two equal. |
 | 13 | Label rule "lowercase, a-z0-9-, ≤ 63" | Allows `-x-`, which Kubernetes rejects as a label value. | `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`, the intersection of Kubernetes, AWS and GCP rules. Used by SQL, Python, OpenAPI, and (task 1.3) Kyverno. |
 | 14 | `allocated_costs` rows of four kinds (direct, spread, shared kept, unallocated) described only in prose | Nothing stops an `__unallocated__` row without a reason, or a spread row with an experiment. | `allocated_costs_row_kind_chk` in SQL and `AllocatedCost._row_kind` in Python enforce the four kinds. |
-| 15 | Money as `Decimal` | Pydantic accepts floats and arbitrary precision; PostgreSQL silently rounds a 7th decimal (verified). | `Money` type: exact 6 places or a validation error, floats only via `repr` (float arithmetic results are rejected), fixed-point strings in JSON. Rounding only through `to_money` (`ROUND_HALF_EVEN`). |
+| 15 | Money as `Decimal` | Pydantic accepts floats and arbitrary precision; PostgreSQL silently rounds a 7th decimal (verified). | `Money` type: exact 6 places or a validation error, fixed-point strings in JSON. **No floats at all** (revised in 0.1A, R1): a JSON number or YAML decimal is a binary float that may already have lost digits. Rounding only through `to_money` (`ROUND_HALF_EVEN`), the one function that accepts a float. |
 | 16 | Timestamps | Naive datetimes would be read in the server's zone. | `UtcDatetime` rejects naive values and normalises to UTC; every connection pins `TimeZone=UTC`; views compute "today" with `now() AT TIME ZONE 'UTC'`. |
 | 17 | FOCUS alias table in markdown only | Code cannot reliably import a markdown table, and the two would drift. | `FOCUS_COLUMN_ALIASES` in `models.py` plus the markdown table; a contract test keeps them identical. |
 | 18 | `generators/synthetic_billing.py` at the repository root | The installed CLI (`mlcost gen-billing` in the container) cannot import code outside the package. | Implementation in `src/mlcost/generators/synthetic_billing.py`; the root file is a script shim. |
@@ -36,7 +36,7 @@ real data and raise a `contract:` PR if the decision does not hold.
 
 1. **Multi-day billing rows** (monthly storage, purchases) are prorated across UTC days by
    seconds, with largest-remainder rounding. Alternative: book them on their start day.
-   Owner: 3.1, checked by Codex in 3.2.
+   Zero-length rows are now rejected (0.1A, R4). Owner: 3.1, checked by Codex in 3.2.
 2. **PV, network and LB matching to billing rows.** The contract says a matched billing row is
    consumed and never allocated again, but how to match (EBS volume IDs, LB ARNs) needs real
    OpenCost and AWS data. Until 3.1 implements matching, real-cloud mode can count an untagged
@@ -49,9 +49,39 @@ real data and raise a `contract:` PR if the decision does not hold.
 5. **Spread-row dimensions.** `proportional` carries the recipient's team, stage and env;
    `even` carries only the team. Experiment cost therefore excludes shared cost, while model,
    team and serve-stage unit costs include it.
-6. **Experiment ↔ MLflow join is by name.** If two models reuse one experiment name, their
-   runs merge in `v_experiment_cost`. The label docs tell users to keep names unique.
+6. **Experiment ↔ MLflow join** is by experiment name **and** model since 0.1A (R11); runs
+   without an `ml-model` tag are not attributed (`contracts/labels.md`). Owner: 1.2 (tag every
+   run), 2.4 (collector).
 7. **FOCUS aliases** for pre-1.0 and newer column names come from the specification history
    and must be checked against a real AWS export in task 2.2.
-8. **`pct_spent` and `pct_forecast` are floats** (ratios, not money) to match the plan. The
-   SQL view returns them as `NUMERIC(…,2)`.
+8. **`pct_spent` and `pct_forecast` are floats** (ratios, not money) to match the plan.
+   `v_budget_status` returns only `pct_spent` (`NUMERIC`, 2 places); `pct_forecast` is
+   computed in Python with the forecast (task 3.4). Money comparisons (threshold breaches)
+   use `NUMERIC`/`Decimal`, never the float ratios.
+
+## Task 0.1A: independent review corrections
+
+Resolutions of the Codex review of `19d411a` (finding IDs BR-REVIEW-001 to 018). Regression
+tests live in `tests/unit/test_review_fixes.py`, `tests/contract/test_review_contract.py` and
+`tests/integration/test_review_fixes_db.py`, named after the finding.
+
+| # | Finding | Resolution |
+| --- | --- | --- |
+| R1 | 005: a JSON number or unquoted YAML decimal lost digits before validation (`999999999999.123456` became `…123400`; pydantic's own `Decimal` JSON parsing loses them too) | Every contract `Decimal` type (money, rates, quantities, display amounts) rejects `float` input. Integers and strings are exact. `to_money` stays the one explicit float boundary for collectors. Example YAML quotes its decimals. |
+| R2 | 006: `to_money` could round `999999999999.9999995` up to 13 integer digits | The integer-digit limit is checked again after rounding. |
+| R3 | 002: two nodes' `__idle__` rows collided on the primary key | `k8s_allocations.node` is `NOT NULL DEFAULT ''` and part of the key `(day, cluster, namespace, pod, node)`. Existing development databases keep the old key (`CREATE TABLE IF NOT EXISTS` does not alter it); no released database exists, so recreate them. |
+| R4 | 004: a zero-length billing row had no day | `charge_period_end > charge_period_start` in Python and SQL; the FOCUS normaliser dead-letters such rows (`contracts/metrics.md`). |
+| R5 | 003: zero compute denominator undefined; signed residual conflicted with task 3.2 | `C = 0` puts the whole bill in the residual; `R = B − F·C` is signed; residual rows are exempt from the no-negative-output property. Worked cases in `contracts/metrics.md`, checked by a contract test. |
+| R6 | 007: SQL `ROUND` rounds ties away from zero | `mlcost_round_half_even(value, places)` in `schema.sql`, used by `v_cost_per_1k_requests`; tested against `to_money` on positive and negative ties. Ratios (`unallocated_ratio`, `pct_spent`) are not money and keep `ROUND`. |
+| R7 | 008: `conservation_tolerance_usd` accepted any amount | Bounded to `[0, 0.01]`. |
+| R8 | 009: response models could emit `"1"` for a display amount and `source: mlflow` | `DisplayAmount` validates exactly 2 places and serialises `"1.00"`; `CostGroup.source` accepts allocation sources only. Serialised responses are validated against `openapi.yaml` with `jsonschema` (new dev dependency). |
+| R9 | 010: `Quantity` allowed 18 integer digits for `NUMERIC(18,6)` columns | `Quantity` (12 digits) for Kubernetes quantities, `LargeQuantity` (18 digits) for `consumed_quantity`. |
+| R10 | 012: `allocate` returned facts only; the checker had no config | `allocate(...) -> AllocationResult(day, facts, details, conservation_input_usd, warnings)`. `check_conservation(..., tolerance_usd, *, cfg)` (keyword-only, appended, planned order kept) recomputes `input(d)` independently. New stub `check_unallocated_details(out, details)`. |
+| R11 | 011: experiment runs of another model were attributed | `v_experiment_cost` matches runs on (experiment name, model). |
+| R12 | 013: GCP standard export has no resource identity | Detailed export required when GKE clusters are tracked; canonical providerID forms documented in `focus_columns.md`; normalisation is task 2.2. |
+| R13 | 014: checksum docs overstated drift detection | Docstrings say it identifies the last applied schema file, not the live catalogue. |
+| R14 | 015: SQL accepted budgets the model rejects | `budgets_id_chk`, `budgets_scope_value_chk`, and a NULL-element check on thresholds. Sorting and de-duplication remain canonicalisation in `Budget` (task 3.4 sync). |
+| R15 | 016: test SQL built with f-strings | Identifiers through `psycopg.sql.Identifier`, values as parameters. |
+| R16 | 017: example config held a credential URL | Removed. `load_config` refuses `database_url` and `admin_token` in YAML; they come from the environment only. |
+| R17 | 018: documentation drift | README conservation wording, Parquet exception narrowed to `tests/golden/`, `pct_forecast` note, even-spread stage note, true largest-remainder definition with tie-break (the plan's "leftover to the largest recipient" wording is a different algorithm), `gen-billing` owned by task 2.3. |
+| R18 | 001: migration errors echoed secrets (`input_value={'admin_token': …}`) | `mlcost.cli.safe_error`: validation errors by field and message only, YAML errors by position only, every other message with all known secret values (including URL passwords) replaced by `***`. |

@@ -18,7 +18,9 @@ billing exports in the [FOCUS](https://focus.finops.org) format, and experiment 
   committed-use discounts show up.
 - Keep shared and unattributable cost **visible** (`__shared__`, `__unallocated__` with a
   reason) and enforce a **conservation invariant**: allocated + shared + unallocated equals
-  total billed, to the cent, every day.
+  the day's input cost, to the cent, every day. The input is every billing row counted once
+  plus OpenCost estimates only for cost no billing row covers (exact definition in
+  `contracts/metrics.md`).
 - Show cost per model, per experiment and per 1,000 predictions in Grafana, with budgets,
   forecasts and alerts.
 

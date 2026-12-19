@@ -53,10 +53,20 @@ For every UTC day `d` that an engine run allocates:
 | SUM(allocated_costs.amount_usd WHERE day = d)  -  input(d) |  <=  conservation_tolerance_usd
 ```
 
-The default `conservation_tolerance_usd` is `0.01`. The engine works in `Decimal` with 6
-places and uses the largest-remainder method when it spreads amounts, so in practice the
-drift is exactly zero. The tolerance exists only to absorb proration of multi-day billing
-rows.
+The default `conservation_tolerance_usd` is `0.01`, which is also its **maximum**:
+`EngineConfig` rejects anything larger (a stricter value is allowed). The engine works in
+`Decimal` with 6 places and uses the largest-remainder method when it spreads amounts, so in
+practice the drift is exactly zero. The tolerance exists only to absorb proration of
+multi-day billing rows.
+
+**Interfaces.** `engine.allocate.allocate(...)` returns an `AllocationResult`: the day's
+`facts` (`allocated_costs` rows), the matching `details` (`unallocated_details` rows), the
+engine's own `conservation_input_usd` and `warnings`. The runner writes facts and details in
+one transaction. `engine.invariants.check_conservation(day, items, allocs, out,
+tolerance_usd, *, cfg)` recomputes `input(d)` from the raw inputs and `cfg` (the cost column
+and the reconciliation mode change the answer: for the same day, OpenCost compute 100, billed
+80 and effective 60 give 100, 80 or 60) instead of trusting the engine's figure.
+`check_unallocated_details(out, details)` checks the second invariant below.
 
 If any day fails, the engine run is marked `failed`, **nothing** is written for that day (the
 transaction rolls back), and `mlcost_engine_conservation_drift_usd` rises so
@@ -78,6 +88,10 @@ input(d) =   SUM over billing rows r overlapping d           of share_d(r) * cos
    period, in seconds, that falls inside `d` (UTC). A row inside one day has share 1. A row
    spanning several days (monthly storage, purchases) is prorated across those days, using
    largest-remainder rounding to 6 places so the daily parts sum exactly to the row.
+   `charge_period_end` is exclusive and must be strictly after `charge_period_start`
+   (`CostLineItem` and `cost_line_items_period_chk` reject zero-length rows; the FOCUS
+   normaliser sends them to the dead-letter list, so they are visible, never silently
+   dropped from a day).
    **Tax**, **Credit** and **Adjustment** rows count like any other row (credits are
    negative).
 2. **Node billing rows** are rows whose `resource_id` equals a node's `provider_id` in
@@ -100,15 +114,40 @@ input(d) =   SUM over billing rows r overlapping d           of share_d(r) * cos
 
 ### Reconciliation and conservation
 
-For a node with a billing row:
-`factor = billed_node_cost / SUM(cpu_cost + gpu_cost + ram_cost)` over the node's pods and
-idle rows. The denominator deliberately excludes PV, network and LB cost, because an
-instance bill covers only compute and memory. With that denominator, the scaled CPU, GPU and
-RAM amounts sum exactly to the billed node cost. The factor is clamped to `[0.05, 20]` (a
-warning is emitted outside `[0.5, 2]`). When clamping changes the factor, the difference
-between the billed node cost and the scaled pod amounts is written to `__unallocated__` with
-reason `reconciliation_residual`, so conservation still holds and the mapping bug is
-visible.
+For a node with node billing rows on `d`, let `B` be their sum (all matching rows are
+aggregated first, credits included) and `C = SUM(cpu_cost + gpu_cost + ram_cost)` over the
+node's pods and idle rows. `C` deliberately excludes PV, network and LB cost, because an
+instance bill covers only compute and memory.
+
+- **`C > 0`:** `F = clamp(B / C, 0.05, 20)` (a warning is emitted outside `[0.5, 2]`). Each
+  pod's CPU, GPU and RAM cost is multiplied by `F`. The signed residual `R = B - F × C` is
+  zero unless the clamp applied; it is written to `__unallocated__` with reason
+  `reconciliation_residual`, so conservation holds and the mapping problem is visible. `R`
+  is negative when the lower clamp lifts the scaled amount above the bill (including a zero
+  or negative bill).
+- **`C = 0`:** there is no factor. The whole of `B`, whatever its sign, is the residual; a
+  zero `B` writes nothing.
+- In every case the node's reconciled compute plus its residual equals `B` exactly (before
+  6-place largest-remainder rounding, which also preserves the sum).
+- Residual rows are the one exception to the "no negative output unless an input is
+  negative" property (task 3.2): a positive bill below 5% of the estimate yields a negative
+  residual by design.
+
+Worked cases (USD), checked by `tests/contract/test_review_contract.py`:
+
+<!-- contract-table:reconciliation-cases -->
+| Case | Compute C | Bill B | Factor F | Reconciled F × C | Residual R |
+| --- | --- | --- | --- | --- | --- |
+| normal | 100 | 70 | 0.7 | 70 | 0 |
+| idle included in C (workload 80 + idle 20) | 100 | 50 | 0.5 | 50 | 0 |
+| factor below 0.05 | 100 | 2 | 0.05 | 5 | -3 |
+| factor above 20 | 10 | 250 | 20 | 200 | 50 |
+| zero bill | 200 | 0 | 0.05 | 10 | -10 |
+| negative bill | 100 | -5 | 0.05 | 5 | -10 |
+| zero compute, positive bill | 0 | 30 | n/a | 0 | 30 |
+| zero compute, zero bill | 0 | 0 | n/a | 0 | 0 |
+| zero compute, negative bill | 0 | -4 | n/a | 0 | -4 |
+<!-- /contract-table:reconciliation-cases -->
 
 ### Currency
 
@@ -134,11 +173,15 @@ that adds an exchange-rate source.
 | Shared pool, policy `proportional` / `even` | spread rows on active models (`cost_type=shared`) |
 | Shared pool, policy `none`, or no active model that day | one `__shared__` row per source |
 
-**Spread rows** always have `experiment = ''` and carry the recipient's `team`. With
+**Spread rows** always have `experiment = ''` and carry the recipient's `team`.
+Zero or negative weights take no share; with no positive weight left the pool stays
+`__shared__`. Rounding is largest-remainder with a deterministic tie-break (see
+`engine/shared.py`). With
 `proportional`, recipients are the distinct (`model`, `team`, `stage`, `env`) groups with
 direct Kubernetes cost on that cluster-day, weighted by that cost, so serve-stage unit costs
 include their share. With `even`, the pool is split equally per model; `team` is the model's
-team with the most direct cost that day, and `stage` and `env` are empty.
+team with the most direct cost that day, and `stage` and `env` are empty, so evenly spread
+cost is **not** part of serve-stage unit costs (`v_cost_per_1k_requests`).
 
 Every `__unallocated__` dollar is also itemised in `unallocated_details` (by namespace and
 resource). For each (day, reason, source) the itemised sum equals the `allocated_costs` sum,

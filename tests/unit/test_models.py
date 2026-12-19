@@ -165,7 +165,7 @@ def test_line_item_rejects_naive_timestamps() -> None:
                 "charge_period_start": datetime(2026, 12, 1, 2, tzinfo=UTC),
                 "charge_period_end": datetime(2026, 12, 1, 1, tzinfo=UTC),
             },
-            "before charge_period_start",
+            "must be after charge_period_start",
         ),
         ({"billing_currency": "usd"}, "String should match pattern"),
         ({"row_hash": "not-a-hash"}, "String should match pattern"),

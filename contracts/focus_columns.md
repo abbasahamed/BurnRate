@@ -96,10 +96,30 @@ directly, so the same money is never counted twice (see `contracts/metrics.md`).
 synthetic generator writes `resource_id = kind://<node-name>` so the same path is tested
 locally.
 
-## GCP standard billing export (not FOCUS-native)
+The match is plain string equality, so both sides must use the **node providerID form**
+(`spec.providerID`, which OpenCost reports): the collectors normalise to it, the engine never
+guesses.
 
-`collectors/focus_gcp.py` (task 2.2) maps the standard GCP billing export table onto the same
-fields. This is guidance for that task; check the exact names against the live table schema.
+| Provider | Node `provider_id` (from OpenCost) | Billing `resource_id` must be normalised to |
+| --- | --- | --- |
+| kind (synthetic) | `kind://<node>` | `kind://<node>` (written by the generator) |
+| AWS | `aws:///<az>/<instance-id>` | the same, built from the FOCUS resource ID and availability zone (task 2.2, verified against a real export) |
+| GCP | `gce://<project>/<zone>/<instance-name>` | the same, built from the **detailed** export's resource columns (task 2.2) |
+
+A billing row that cannot be normalised keeps its raw `resource_id`; it then matches no node
+and is allocated as an ordinary cloud row by tag.
+
+## GCP billing export (not FOCUS-native)
+
+`collectors/focus_gcp.py` (task 2.2) maps the GCP billing export table onto the same fields.
+This is guidance for that task; check the exact names against the live table schema.
+
+**Only the detailed (resource-level) export is supported when GKE clusters are tracked.**
+Google's *standard* usage cost export has no resource-level columns, so its Compute Engine
+rows for cluster nodes cannot be recognised as node rows. They would then be allocated as
+untagged cloud cost while OpenCost's estimate for the same nodes is also counted: double
+counting, whether reconciliation is on or off. The collector therefore checks the table for
+the `resource` columns and fails with a clear message when they are missing. The table below names the detailed-export columns.
 
 | GCP export column | `CostLineItem` field |
 | --- | --- |

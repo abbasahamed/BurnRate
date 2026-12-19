@@ -7,8 +7,12 @@ database) idempotently:
 * A transaction-scoped **advisory lock** serialises concurrent runners (API replicas, the
   Helm pre-upgrade Job, the CronJob), so two runners never race on ``CREATE ... IF NOT EXISTS``.
 * Every statement in the schema is itself idempotent, so re-applying it is a no-op.
-* The SHA-256 of the applied schema is recorded in ``schema_meta``, so readiness checks can
-  tell whether the database matches the running code.
+* The SHA-256 of the schema **file** last applied successfully is recorded in ``schema_meta``,
+  so readiness checks can tell whether that file matches the running code. It does not
+  inspect the live catalogue: an object dropped by hand after migration goes unnoticed, and
+  because every statement is ``IF NOT EXISTS``, re-running the migration does not recreate a
+  dropped constraint on an existing table. Catalogue verification, if ever needed, is a later
+  addition (task 3.3 readiness).
 
 Every connection opened here pins its session ``TimeZone`` to UTC, so ``now()``, ``::date``
 and ``date_trunc`` all agree with the UTC-day rule in the contract.
@@ -97,7 +101,10 @@ def create_pool(database_url: str, *, min_size: int = 1, max_size: int = 10) -> 
 
 
 def recorded_schema_checksum(conn: psycopg.Connection[Any]) -> str | None:
-    """Checksum stored by the last successful migration, or None if never migrated."""
+    """Schema-file checksum stored by the last successful migration, or None if never migrated.
+
+    This identifies the file that was applied, not the current state of the catalogue.
+    """
     row = conn.execute("SELECT to_regclass('public.schema_meta') IS NOT NULL").fetchone()
     if row is None or not row[0]:
         return None
