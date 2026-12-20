@@ -18,6 +18,14 @@ Every change to `contracts/` or `src/mlcost/models.py` needs an entry under **Co
   mistakes in `ml-sandbox`; Kyverno CLI tests, `make/kyverno.mk` (`policy-test`) and
   `docs/labels.md`.
 
+### Fixed
+
+- Kyverno label policies (task 1.3 maintenance): a workload whose Pod template has no
+  `metadata` block no longer makes every policy return `no such key: metadata` in the Kyverno
+  CLI; it is denied for its missing labels in `ml-train` / `ml-serve` and admitted in
+  `ml-sandbox`. `check_failures.py` now compares failures by namespace and count, rejects
+  ambiguous fixture names, and fails on evaluation errors or an incomplete run.
+
 ### Contract
 
 - Initial contract v1 (task 0.1): `contracts/labels.md`, `contracts/schema.sql` (10 tables,

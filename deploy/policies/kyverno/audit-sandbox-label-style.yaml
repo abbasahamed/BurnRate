@@ -42,13 +42,17 @@ spec:
     - name: create-or-label-change
       expression: >-
         request.operation == 'CREATE' ||
-        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+        (has(oldObject.metadata) && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) !=
+        (has(object.metadata) && has(object.metadata.labels) ? object.metadata.labels : {})
   autogen:
     podControllers:
       controllers: [deployments, statefulsets, jobs, cronjobs]
   variables:
+    # has() rather than ?. : autogen rewrites object.metadata to the Pod template path, and a
+    # template may have no metadata block at all (see docs/labels.md).
     - name: labels
-      expression: object.metadata.?labels.orValue({})
+      expression: >-
+        has(object.metadata) && has(object.metadata.labels) ? object.metadata.labels : {}
   validations:
     - expression: >-
         variables.labels.all(k,
@@ -90,13 +94,17 @@ spec:
     - name: create-or-label-change
       expression: >-
         request.operation == 'CREATE' ||
-        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+        (has(oldObject.metadata) && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) !=
+        (has(object.metadata) && has(object.metadata.labels) ? object.metadata.labels : {})
   autogen:
     podControllers:
       controllers: [deployments, statefulsets, jobs, cronjobs]
   variables:
+    # has() rather than ?. : autogen rewrites object.metadata to the Pod template path, and a
+    # template may have no metadata block at all (see docs/labels.md).
     - name: labels
-      expression: object.metadata.?labels.orValue({})
+      expression: >-
+        has(object.metadata) && has(object.metadata.labels) ? object.metadata.labels : {}
   validations:
     - expression: >-
         ['ml-model', 'ml-experiment', 'ml-team'].all(k,

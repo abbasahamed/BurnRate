@@ -48,6 +48,12 @@ labels only on the controller's own `metadata` are not used for cost. Kyverno ch
 template, so a bad workload is rejected when you apply it, not later when its Pods fail to
 start.
 
+A template with no `metadata` block at all, or with no `labels`, is treated as having no
+labels: in `ml-train` and `ml-serve` it is denied for the missing labels, and in `ml-sandbox`
+it is admitted. The policies read labels with `has()` checks instead of `?.` because Kyverno's
+autogen rewrites `object.metadata` to the template path; `object.?metadata` would escape that
+rewrite and check the controller's own labels instead.
+
 A rejection names the label to fix. For the training Job below without `ml-model`, the
 Kyverno CLI prints:
 
@@ -262,7 +268,9 @@ Before applying a manifest, run the same checks locally with the Kyverno CLI:
 kyverno apply deploy/policies/kyverno/require-ml-labels.yaml --resource my-job.yaml
 ```
 
-The policies' own tests run with `make -f make/kyverno.mk policy-test`. Once the root Makefile
+The policies' own tests run with `make -f make/kyverno.mk policy-test`: `kyverno test`, then
+`check_failures.py`, which requires every expected denial (by namespace, kind and name),
+no other denial, and zero evaluation errors. Once the root Makefile
 includes `make/kyverno.mk`, `make policy-test` works too.
 
 In a cluster, sandbox findings appear as policy reports:
