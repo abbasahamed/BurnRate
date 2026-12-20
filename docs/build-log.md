@@ -11,6 +11,7 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 | --- | --- | --- | --- |
 | [PR #1](https://github.com/abbasahamed/BurnRate/pull/1) | Claude Code | 0.1 | 4 |
 | [PR #2](https://github.com/abbasahamed/BurnRate/pull/2) | Claude Code | 1.3 | 2 |
+| [PR #6](https://github.com/abbasahamed/BurnRate/pull/6) | Claude Code | 1.3 (maintenance) | 0 |
 
 ## Running totals (merged PRs only)
 
@@ -49,3 +50,12 @@ Branch `cc/kyverno`, PR #2. Running totals count it once it is merged.
   keys and invalid values in `ml-sandbox`.
 - Kyverno CLI tests, `check_failures.py`, `make/kyverno.mk` (`policy-test`) and
   `docs/labels.md`.
+
+### Task 1.3 maintenance: template metadata fix (Claude Code, 0 points)
+
+Branch `cc/kyverno-metadata-fix`, PR #6. No extra effort points.
+
+- The label policies no longer error in the Kyverno CLI on Pod templates without `metadata`;
+  they read labels with `has()` so autogen still checks the template, not the controller.
+- `check_failures.py` compares failures by namespace and count, rejects ambiguous fixtures and
+  fails on evaluation errors or an incomplete run (both findings from the PR #2 review).
