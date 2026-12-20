@@ -10,6 +10,7 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 | PR | tool | task ID | points |
 | --- | --- | --- | --- |
 | [PR #1](https://github.com/abbasahamed/BurnRate/pull/1) | Claude Code | 0.1 | 4 |
+| [PR #2](https://github.com/abbasahamed/BurnRate/pull/2) | Claude Code | 1.3 | 2 |
 
 ## Running totals (merged PRs only)
 
@@ -36,3 +37,15 @@ Foundation branch `cc/scaffold`, PR #1.
 - Tests: unit (money precision, models, config, CLI), contract consistency across all
   contract files, and integration tests on PostgreSQL 17 (migration idempotency, concurrency,
   constraints, all six views against a hand-computed dataset).
+
+### Task 1.3: Kyverno label enforcement (Claude Code, 2 points)
+
+Branch `cc/kyverno`, PR #2. Running totals count it once it is merged.
+
+- `deploy/policies/kyverno/require-ml-labels.yaml`: five CEL ValidatingPolicies (Deny) for the
+  `contracts/labels.md` labels in `ml-train` and `ml-serve`, with autogen for Deployments,
+  StatefulSets, Jobs and CronJobs.
+- `deploy/policies/kyverno/audit-sandbox-label-style.yaml`: Audit-only checks for cloud-style
+  keys and invalid values in `ml-sandbox`.
+- Kyverno CLI tests, `check_failures.py`, `make/kyverno.mk` (`policy-test`) and
+  `docs/labels.md`.
