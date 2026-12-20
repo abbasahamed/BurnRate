@@ -16,7 +16,7 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 
 | Tool | Planned | Merged |
 | --- | --- | --- |
-| Claude Code | 40 | 4 |
+| Claude Code | 40 | 6 |
 | Antigravity | 30 | 0 |
 | Codex | 30 | 0 |
 
