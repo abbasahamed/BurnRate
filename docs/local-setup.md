@@ -2,8 +2,11 @@
 
 Use Docker on Linux or OrbStack on Apple Silicon with at least 4 CPUs and
 about 8 GiB of runtime memory. Keep disk space for images, the 2 GiB PostgreSQL
-claim and up to 10 GiB of Prometheus samples. The kind nodes share the VM.
+claim, 2 GiB for MLflow and an 8 GiB Prometheus claim. The kind nodes share the VM.
 Do not add their reported capacities together.
+
+Before upgrading an existing cluster, read the [monitoring transition](monitoring-transition.md).
+The installer stops before changing an ephemeral Prometheus installation.
 
 On a Mac with OrbStack running, from the repository root run
 
@@ -65,7 +68,7 @@ bootstrap user are both `mlcost`. The password is in key `password` of Secret
 Prometheus discovers ServiceMonitors in all namespaces with metadata label
 `release: kube-prometheus-stack`. Match the target Service labels in
 `spec.selector` and use its named port in `spec.endpoints`. Prometheus keeps
-up to seven days or 10 GiB of samples on ephemeral storage. The local
+up to seven days or 6 GiB of samples on a local PVC. The local
 metrics-server accepts kind's self-signed kubelet certificates. Keep that
 exception local.
 
