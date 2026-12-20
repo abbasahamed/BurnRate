@@ -8,6 +8,7 @@ policies:
 - ../../audit-sandbox-label-style.yaml
 resources:
 - resources.yaml
+- resources-template-metadata.yaml
 variables: values.yaml
 results:
 - policy: audit-sandbox-label-keys
@@ -87,3 +88,88 @@ results:
   resources:
   - deployment-sandbox-unlabelled
   result: pass
+# Workload templates without metadata or labels (resources-template-metadata.yaml).
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - sbx-job-no-labels
+  - sbx-job-no-metadata
+  result: pass
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - sbx-job-cloud-style-key
+  - sbx-job-no-labels
+  - sbx-job-no-metadata
+  result: pass
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - sbx-job-cloud-style-key
+  result: fail
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - sbx-cronjob-no-labels
+  - sbx-cronjob-no-metadata
+  result: pass
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - sbx-cronjob-cloud-style-key
+  - sbx-cronjob-no-labels
+  - sbx-cronjob-no-metadata
+  result: pass
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - sbx-cronjob-cloud-style-key
+  result: fail
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - sbx-deployment-no-labels
+  - sbx-deployment-no-metadata
+  result: pass
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - sbx-deployment-cloud-style-key
+  - sbx-deployment-no-labels
+  - sbx-deployment-no-metadata
+  result: pass
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - sbx-deployment-cloud-style-key
+  result: fail
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - sbx-statefulset-no-labels
+  - sbx-statefulset-no-metadata
+  result: pass
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - sbx-statefulset-cloud-style-key
+  - sbx-statefulset-no-labels
+  - sbx-statefulset-no-metadata
+  result: pass
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - sbx-statefulset-cloud-style-key
+  result: fail

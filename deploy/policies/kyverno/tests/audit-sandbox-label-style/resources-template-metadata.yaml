@@ -1,0 +1,210 @@
+# Unlabelled sandbox workloads (no template metadata, or metadata without labels) stay
+# admissible and pass; a cloud-style key on a template is still reported.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sbx-job-no-metadata
+  namespace: ml-sandbox
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sbx-job-no-labels
+  namespace: ml-sandbox
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+    metadata:
+      annotations:
+        owner: fixture
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sbx-job-cloud-style-key
+  namespace: ml-sandbox
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+    metadata:
+      labels:
+        ML_MODEL: churn-predictor
+        app.kubernetes.io/name: fixture
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sbx-cronjob-no-metadata
+  namespace: ml-sandbox
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sbx-cronjob-no-labels
+  namespace: ml-sandbox
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+        metadata:
+          annotations:
+            owner: fixture
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sbx-cronjob-cloud-style-key
+  namespace: ml-sandbox
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+        metadata:
+          labels:
+            ML_MODEL: churn-predictor
+            app.kubernetes.io/name: fixture
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sbx-deployment-no-metadata
+  namespace: ml-sandbox
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sbx-deployment-no-labels
+  namespace: ml-sandbox
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      annotations:
+        owner: fixture
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sbx-deployment-cloud-style-key
+  namespace: ml-sandbox
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      labels:
+        ML_MODEL: churn-predictor
+        app.kubernetes.io/name: fixture
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sbx-statefulset-no-metadata
+  namespace: ml-sandbox
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+  serviceName: sbx-statefulset-no-metadata
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sbx-statefulset-no-labels
+  namespace: ml-sandbox
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      annotations:
+        owner: fixture
+  serviceName: sbx-statefulset-no-labels
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sbx-statefulset-cloud-style-key
+  namespace: ml-sandbox
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      labels:
+        ML_MODEL: churn-predictor
+        app.kubernetes.io/name: fixture
+  serviceName: sbx-statefulset-cloud-style-key

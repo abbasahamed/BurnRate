@@ -1,0 +1,440 @@
+# Workload Pod templates with no metadata, metadata without labels, empty labels, labels only on
+# the controller, and valid labels. Policies must deny the missing labels and never error.
+# tpl-sandbox-* are out of scope and must produce no result (checked by check_failures.py).
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tpl-job-no-metadata
+  namespace: ml-train
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tpl-job-no-labels
+  namespace: ml-train
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+    metadata:
+      annotations:
+        owner: fixture
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tpl-job-empty-labels
+  namespace: ml-train
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+    metadata:
+      labels: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tpl-job-controller-labels-only
+  namespace: ml-train
+  labels:
+    ml-model: churn-predictor
+    ml-team: growth
+    ml-stage: serve
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+    metadata:
+      annotations:
+        owner: fixture
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tpl-job-valid
+  namespace: ml-train
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+    metadata:
+      labels:
+        ml-model: churn-predictor
+        ml-team: growth
+        ml-stage: serve
+        app.kubernetes.io/name: fixture
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tpl-sandbox-job-no-metadata
+  namespace: ml-sandbox
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+      restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tpl-cronjob-no-metadata
+  namespace: ml-train
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tpl-cronjob-no-labels
+  namespace: ml-train
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+        metadata:
+          annotations:
+            owner: fixture
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tpl-cronjob-empty-labels
+  namespace: ml-train
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+        metadata:
+          labels: {}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tpl-cronjob-controller-labels-only
+  namespace: ml-train
+  labels:
+    ml-model: churn-predictor
+    ml-team: growth
+    ml-stage: serve
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+        metadata:
+          annotations:
+            owner: fixture
+    metadata:
+      labels:
+        ml-model: churn-predictor
+        ml-team: growth
+        ml-stage: serve
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tpl-cronjob-valid
+  namespace: ml-train
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+        metadata:
+          labels:
+            ml-model: churn-predictor
+            ml-team: growth
+            ml-stage: serve
+            app.kubernetes.io/name: fixture
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tpl-sandbox-cronjob-no-metadata
+  namespace: ml-sandbox
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - name: app
+            image: registry.example/app:1
+          restartPolicy: Never
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tpl-deployment-no-metadata
+  namespace: ml-serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tpl-deployment-no-labels
+  namespace: ml-serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      annotations:
+        owner: fixture
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tpl-deployment-empty-labels
+  namespace: ml-serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      labels: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tpl-deployment-controller-labels-only
+  namespace: ml-serve
+  labels:
+    ml-model: churn-predictor
+    ml-team: growth
+    ml-stage: serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      annotations:
+        owner: fixture
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tpl-deployment-valid
+  namespace: ml-serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      labels:
+        ml-model: churn-predictor
+        ml-team: growth
+        ml-stage: serve
+        app.kubernetes.io/name: fixture
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tpl-sandbox-deployment-no-metadata
+  namespace: ml-sandbox
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tpl-statefulset-no-metadata
+  namespace: ml-serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+  serviceName: tpl-statefulset-no-metadata
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tpl-statefulset-no-labels
+  namespace: ml-serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      annotations:
+        owner: fixture
+  serviceName: tpl-statefulset-no-labels
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tpl-statefulset-empty-labels
+  namespace: ml-serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      labels: {}
+  serviceName: tpl-statefulset-empty-labels
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tpl-statefulset-controller-labels-only
+  namespace: ml-serve
+  labels:
+    ml-model: churn-predictor
+    ml-team: growth
+    ml-stage: serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      annotations:
+        owner: fixture
+  serviceName: tpl-statefulset-controller-labels-only
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tpl-statefulset-valid
+  namespace: ml-serve
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+    metadata:
+      labels:
+        ml-model: churn-predictor
+        ml-team: growth
+        ml-stage: serve
+        app.kubernetes.io/name: fixture
+  serviceName: tpl-statefulset-valid
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tpl-sandbox-statefulset-no-metadata
+  namespace: ml-sandbox
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fixture
+  template:
+    spec:
+      containers:
+      - name: app
+        image: registry.example/app:1
+  serviceName: tpl-sandbox-statefulset-no-metadata

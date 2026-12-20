@@ -8,6 +8,7 @@ policies:
 - ../../require-ml-labels.yaml
 resources:
 - resources.yaml
+- resources-template-metadata.yaml
 variables: values.yaml
 results:
 - policy: require-ml-model
@@ -475,3 +476,264 @@ results:
   - other-namespace-unlabelled
   - sandbox-unlabelled
   result: skip
+# Workload templates without metadata or labels (resources-template-metadata.yaml).
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - tpl-job-controller-labels-only
+  - tpl-job-empty-labels
+  - tpl-job-no-labels
+  - tpl-job-no-metadata
+  result: fail
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - tpl-job-controller-labels-only
+  - tpl-job-empty-labels
+  - tpl-job-no-labels
+  - tpl-job-no-metadata
+  result: fail
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - tpl-job-controller-labels-only
+  - tpl-job-empty-labels
+  - tpl-job-no-labels
+  - tpl-job-no-metadata
+  result: fail
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - tpl-job-controller-labels-only
+  - tpl-job-empty-labels
+  - tpl-job-no-labels
+  - tpl-job-no-metadata
+  - tpl-job-valid
+  result: pass
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - tpl-job-controller-labels-only
+  - tpl-job-empty-labels
+  - tpl-job-no-labels
+  - tpl-job-no-metadata
+  - tpl-job-valid
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - tpl-job-valid
+  result: pass
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - tpl-job-valid
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - tpl-job-valid
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - tpl-cronjob-controller-labels-only
+  - tpl-cronjob-empty-labels
+  - tpl-cronjob-no-labels
+  - tpl-cronjob-no-metadata
+  result: fail
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - tpl-cronjob-controller-labels-only
+  - tpl-cronjob-empty-labels
+  - tpl-cronjob-no-labels
+  - tpl-cronjob-no-metadata
+  result: fail
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - tpl-cronjob-controller-labels-only
+  - tpl-cronjob-empty-labels
+  - tpl-cronjob-no-labels
+  - tpl-cronjob-no-metadata
+  result: fail
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - tpl-cronjob-controller-labels-only
+  - tpl-cronjob-empty-labels
+  - tpl-cronjob-no-labels
+  - tpl-cronjob-no-metadata
+  - tpl-cronjob-valid
+  result: pass
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - tpl-cronjob-controller-labels-only
+  - tpl-cronjob-empty-labels
+  - tpl-cronjob-no-labels
+  - tpl-cronjob-no-metadata
+  - tpl-cronjob-valid
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - tpl-cronjob-valid
+  result: pass
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - tpl-cronjob-valid
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - tpl-cronjob-valid
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - tpl-deployment-controller-labels-only
+  - tpl-deployment-empty-labels
+  - tpl-deployment-no-labels
+  - tpl-deployment-no-metadata
+  result: fail
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - tpl-deployment-controller-labels-only
+  - tpl-deployment-empty-labels
+  - tpl-deployment-no-labels
+  - tpl-deployment-no-metadata
+  result: fail
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - tpl-deployment-controller-labels-only
+  - tpl-deployment-empty-labels
+  - tpl-deployment-no-labels
+  - tpl-deployment-no-metadata
+  result: fail
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - tpl-deployment-controller-labels-only
+  - tpl-deployment-empty-labels
+  - tpl-deployment-no-labels
+  - tpl-deployment-no-metadata
+  - tpl-deployment-valid
+  result: pass
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - tpl-deployment-controller-labels-only
+  - tpl-deployment-empty-labels
+  - tpl-deployment-no-labels
+  - tpl-deployment-no-metadata
+  - tpl-deployment-valid
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - tpl-deployment-valid
+  result: pass
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - tpl-deployment-valid
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - tpl-deployment-valid
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - tpl-statefulset-controller-labels-only
+  - tpl-statefulset-empty-labels
+  - tpl-statefulset-no-labels
+  - tpl-statefulset-no-metadata
+  result: fail
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - tpl-statefulset-controller-labels-only
+  - tpl-statefulset-empty-labels
+  - tpl-statefulset-no-labels
+  - tpl-statefulset-no-metadata
+  result: fail
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - tpl-statefulset-controller-labels-only
+  - tpl-statefulset-empty-labels
+  - tpl-statefulset-no-labels
+  - tpl-statefulset-no-metadata
+  result: fail
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - tpl-statefulset-controller-labels-only
+  - tpl-statefulset-empty-labels
+  - tpl-statefulset-no-labels
+  - tpl-statefulset-no-metadata
+  - tpl-statefulset-valid
+  result: pass
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - tpl-statefulset-controller-labels-only
+  - tpl-statefulset-empty-labels
+  - tpl-statefulset-no-labels
+  - tpl-statefulset-no-metadata
+  - tpl-statefulset-valid
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - tpl-statefulset-valid
+  result: pass
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - tpl-statefulset-valid
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - tpl-statefulset-valid
+  result: pass
