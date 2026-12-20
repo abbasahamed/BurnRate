@@ -1,0 +1,253 @@
+# BurnRate label enforcement (task 1.3). Source of truth: contracts/labels.md.
+#
+# Kyverno 1.20 no longer executes kyverno.io/v1 ClusterPolicy, so these are CEL
+# ValidatingPolicies (policies.kyverno.io/v1). One policy per label keeps each rejection
+# message specific: it names the exact label to add or fix and links to docs/labels.md.
+#
+# Scope: Pods in ml-train and ml-serve (namespaceSelector on kubernetes.io/metadata.name).
+# ml-sandbox is the deliberate "dirty" namespace and is not enforced (see
+# audit-sandbox-label-style.yaml), so its unlabelled workloads stay admissible and appear as
+# __unallocated__ cost. Autogen applies every policy to the Pod templates of Deployments,
+# StatefulSets, Jobs and CronJobs, so a bad workload is rejected when it is applied.
+#
+# Value pattern (contracts/labels.md, exactly): ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+# Stages (contracts/labels.md, exactly): train, serve, eval, data-prep, notebook
+# ml-env, when set: dev, staging, prod. ml-run-id is an opaque MLflow ID and is not checked.
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-ml-model
+  annotations:
+    policies.kyverno.io/title: Require the ml-model label
+    policies.kyverno.io/category: Cost attribution
+    policies.kyverno.io/description: >-
+      Pods in ml-train and ml-serve need a valid ml-model label (contracts/labels.md).
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [ml-train, ml-serve]
+  matchConditions:
+    # Re-check an UPDATE only when it changes labels, so controllers can still finish
+    # (for example remove Job finalizers) on Pods admitted before this policy existed.
+    - name: create-or-label-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, jobs, cronjobs]
+  variables:
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+  validations:
+    - expression: >-
+        'ml-model' in variables.labels &&
+        variables.labels['ml-model'].matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+      messageExpression: >-
+        ('ml-model' in variables.labels
+        ? 'label ml-model is invalid: use 1-63 lowercase letters, digits or -, starting and ending with a letter or digit'
+        : 'add label ml-model (the model this workload costs money for, for example ml-model: churn-predictor)')
+        + '. See https://github.com/abbasahamed/BurnRate/blob/main/docs/labels.md'
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-ml-team
+  annotations:
+    policies.kyverno.io/title: Require the ml-team label
+    policies.kyverno.io/category: Cost attribution
+    policies.kyverno.io/description: >-
+      Pods in ml-train and ml-serve need a valid ml-team label (contracts/labels.md).
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [ml-train, ml-serve]
+  matchConditions:
+    # Re-check an UPDATE only when it changes labels, so controllers can still finish
+    # (for example remove Job finalizers) on Pods admitted before this policy existed.
+    - name: create-or-label-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, jobs, cronjobs]
+  variables:
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+  validations:
+    - expression: >-
+        'ml-team' in variables.labels &&
+        variables.labels['ml-team'].matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+      messageExpression: >-
+        ('ml-team' in variables.labels
+        ? 'label ml-team is invalid: use 1-63 lowercase letters, digits or -, starting and ending with a letter or digit'
+        : 'add label ml-team (the owning team, for example ml-team: growth)')
+        + '. See https://github.com/abbasahamed/BurnRate/blob/main/docs/labels.md'
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-ml-stage
+  annotations:
+    policies.kyverno.io/title: Require the ml-stage label
+    policies.kyverno.io/category: Cost attribution
+    policies.kyverno.io/description: >-
+      Pods in ml-train and ml-serve need ml-stage set to train, serve, eval, data-prep or notebook.
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [ml-train, ml-serve]
+  matchConditions:
+    # Re-check an UPDATE only when it changes labels, so controllers can still finish
+    # (for example remove Job finalizers) on Pods admitted before this policy existed.
+    - name: create-or-label-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, jobs, cronjobs]
+  variables:
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+  validations:
+    - expression: >-
+        'ml-stage' in variables.labels &&
+        variables.labels['ml-stage'] in ['train', 'serve', 'eval', 'data-prep', 'notebook']
+      messageExpression: >-
+        ('ml-stage' in variables.labels ? 'label ml-stage is invalid' : 'add label ml-stage')
+        + ': use one of train, serve, eval, data-prep, notebook (for example ml-stage: train).'
+        + ' See https://github.com/abbasahamed/BurnRate/blob/main/docs/labels.md'
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-ml-experiment
+  annotations:
+    policies.kyverno.io/title: Require ml-experiment for train and eval
+    policies.kyverno.io/category: Cost attribution
+    policies.kyverno.io/description: >-
+      ml-experiment is required when ml-stage is train or eval, and must follow the label value pattern whenever it is set.
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [ml-train, ml-serve]
+  matchConditions:
+    # Re-check an UPDATE only when it changes labels, so controllers can still finish
+    # (for example remove Job finalizers) on Pods admitted before this policy existed.
+    - name: create-or-label-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, jobs, cronjobs]
+  variables:
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+  validations:
+    - expression: >-
+        'ml-experiment' in variables.labels
+        ? variables.labels['ml-experiment'].matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+        : !('ml-stage' in variables.labels && variables.labels['ml-stage'] in ['train', 'eval'])
+      messageExpression: >-
+        ('ml-experiment' in variables.labels
+        ? 'label ml-experiment is invalid: use 1-63 lowercase letters, digits or -, starting and ending with a letter or digit'
+        : 'add label ml-experiment (required when ml-stage is train or eval: the MLflow experiment name, for example ml-experiment: churn-xgb-v3)')
+        + '. See https://github.com/abbasahamed/BurnRate/blob/main/docs/labels.md'
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: validate-ml-env
+  annotations:
+    policies.kyverno.io/title: Validate the optional ml-env label
+    policies.kyverno.io/category: Cost attribution
+    policies.kyverno.io/description: >-
+      ml-env is optional; when set it must be dev, staging or prod.
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [ml-train, ml-serve]
+  matchConditions:
+    # Re-check an UPDATE only when it changes labels, so controllers can still finish
+    # (for example remove Job finalizers) on Pods admitted before this policy existed.
+    - name: create-or-label-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, jobs, cronjobs]
+  variables:
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+  validations:
+    - expression: >-
+        !('ml-env' in variables.labels) ||
+        variables.labels['ml-env'] in ['dev', 'staging', 'prod']
+      message: >-
+        label ml-env is optional, but when set it must be dev, staging or prod.
+        See https://github.com/abbasahamed/BurnRate/blob/main/docs/labels.md

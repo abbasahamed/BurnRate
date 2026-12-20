@@ -12,6 +12,11 @@ Every change to `contracts/` or `src/mlcost/models.py` needs an entry under **Co
 
 - Repository scaffold, Python project (`mlcost` package and CLI), and multi-agent working rules
   (`AGENTS.md`, `CLAUDE.md`, `docs/build-log.md`). Task 0.1.
+- Kyverno label policies (task 1.3): `deploy/policies/kyverno/require-ml-labels.yaml` enforces
+  the `contracts/labels.md` labels in `ml-train` and `ml-serve` on Pods, Jobs, CronJobs,
+  Deployments and StatefulSets; `audit-sandbox-label-style.yaml` audits cloud-style label
+  mistakes in `ml-sandbox`; Kyverno CLI tests, `make/kyverno.mk` (`policy-test`) and
+  `docs/labels.md`.
 
 ### Contract
 

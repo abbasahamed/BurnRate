@@ -1,0 +1,477 @@
+# kyverno test: every rule, with passing and failing Pods and autogen controller rules.
+# Pods in ml-sandbox and default are out of scope and produce no result.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: require-ml-labels
+policies:
+- ../../require-ml-labels.yaml
+resources:
+- resources.yaml
+variables: values.yaml
+results:
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - boundary-digits-and-hyphens
+  - boundary-length-1
+  - boundary-length-63
+  - eval-missing-experiment
+  - invalid-env
+  - invalid-stage-training
+  - invalid-stage-underscore
+  - invalid-stage-uppercase
+  - invalid-team-uppercase
+  - missing-stage
+  - missing-team
+  - serve-invalid-experiment
+  - train-invalid-experiment
+  - train-missing-experiment
+  - valid-data-prep
+  - valid-eval
+  - valid-notebook
+  - valid-optional-labels
+  - valid-serve
+  - valid-serve-with-experiment
+  - valid-train
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - boundary-length-64
+  - invalid-model-dot
+  - invalid-model-empty
+  - invalid-model-leading-hyphen
+  - invalid-model-reserved
+  - invalid-model-trailing-hyphen
+  - invalid-model-underscore
+  - invalid-model-uppercase
+  - missing-model
+  - no-labels
+  - unrelated-labels-only
+  result: fail
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - boundary-digits-and-hyphens
+  - boundary-length-1
+  - boundary-length-63
+  - eval-missing-experiment
+  - invalid-env
+  - invalid-model-dot
+  - invalid-model-empty
+  - invalid-model-leading-hyphen
+  - invalid-model-reserved
+  - invalid-model-trailing-hyphen
+  - invalid-model-underscore
+  - invalid-model-uppercase
+  - invalid-stage-training
+  - invalid-stage-underscore
+  - invalid-stage-uppercase
+  - missing-model
+  - missing-stage
+  - serve-invalid-experiment
+  - train-invalid-experiment
+  - train-missing-experiment
+  - valid-data-prep
+  - valid-eval
+  - valid-notebook
+  - valid-optional-labels
+  - valid-serve
+  - valid-serve-with-experiment
+  - valid-train
+  result: pass
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - boundary-length-64
+  - invalid-team-uppercase
+  - missing-team
+  - no-labels
+  - unrelated-labels-only
+  result: fail
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - boundary-digits-and-hyphens
+  - boundary-length-1
+  - boundary-length-63
+  - boundary-length-64
+  - eval-missing-experiment
+  - invalid-env
+  - invalid-model-dot
+  - invalid-model-empty
+  - invalid-model-leading-hyphen
+  - invalid-model-reserved
+  - invalid-model-trailing-hyphen
+  - invalid-model-underscore
+  - invalid-model-uppercase
+  - invalid-team-uppercase
+  - missing-model
+  - missing-team
+  - serve-invalid-experiment
+  - train-invalid-experiment
+  - train-missing-experiment
+  - valid-data-prep
+  - valid-eval
+  - valid-notebook
+  - valid-optional-labels
+  - valid-serve
+  - valid-serve-with-experiment
+  - valid-train
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - invalid-stage-training
+  - invalid-stage-underscore
+  - invalid-stage-uppercase
+  - missing-stage
+  - no-labels
+  - unrelated-labels-only
+  result: fail
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - boundary-digits-and-hyphens
+  - boundary-length-1
+  - boundary-length-63
+  - boundary-length-64
+  - invalid-env
+  - invalid-model-dot
+  - invalid-model-empty
+  - invalid-model-leading-hyphen
+  - invalid-model-reserved
+  - invalid-model-trailing-hyphen
+  - invalid-model-underscore
+  - invalid-model-uppercase
+  - invalid-stage-training
+  - invalid-stage-underscore
+  - invalid-stage-uppercase
+  - invalid-team-uppercase
+  - missing-model
+  - missing-stage
+  - missing-team
+  - no-labels
+  - unrelated-labels-only
+  - valid-data-prep
+  - valid-eval
+  - valid-notebook
+  - valid-optional-labels
+  - valid-serve
+  - valid-serve-with-experiment
+  - valid-train
+  result: pass
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - eval-missing-experiment
+  - serve-invalid-experiment
+  - train-invalid-experiment
+  - train-missing-experiment
+  result: fail
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - boundary-digits-and-hyphens
+  - boundary-length-1
+  - boundary-length-63
+  - boundary-length-64
+  - eval-missing-experiment
+  - invalid-model-dot
+  - invalid-model-empty
+  - invalid-model-leading-hyphen
+  - invalid-model-reserved
+  - invalid-model-trailing-hyphen
+  - invalid-model-underscore
+  - invalid-model-uppercase
+  - invalid-stage-training
+  - invalid-stage-underscore
+  - invalid-stage-uppercase
+  - invalid-team-uppercase
+  - missing-model
+  - missing-stage
+  - missing-team
+  - no-labels
+  - serve-invalid-experiment
+  - train-invalid-experiment
+  - train-missing-experiment
+  - unrelated-labels-only
+  - valid-data-prep
+  - valid-eval
+  - valid-notebook
+  - valid-optional-labels
+  - valid-serve
+  - valid-serve-with-experiment
+  - valid-train
+  result: pass
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - invalid-env
+  result: fail
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-train-missing-experiment
+  - job-valid-train
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-missing-model
+  result: fail
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-missing-model
+  - job-train-missing-experiment
+  - job-valid-train
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-missing-model
+  - job-train-missing-experiment
+  - job-valid-train
+  result: pass
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-missing-model
+  - job-valid-train
+  result: pass
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-train-missing-experiment
+  result: fail
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-missing-model
+  - job-train-missing-experiment
+  - job-valid-train
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - cronjob-eval-missing-experiment
+  - cronjob-missing-team
+  - cronjob-valid-data-prep
+  result: pass
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - cronjob-eval-missing-experiment
+  - cronjob-valid-data-prep
+  result: pass
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - cronjob-missing-team
+  result: fail
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - cronjob-eval-missing-experiment
+  - cronjob-missing-team
+  - cronjob-valid-data-prep
+  result: pass
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - cronjob-missing-team
+  - cronjob-valid-data-prep
+  result: pass
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - cronjob-eval-missing-experiment
+  result: fail
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - cronjob-eval-missing-experiment
+  - cronjob-missing-team
+  - cronjob-valid-data-prep
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - deployment-valid-serve
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - deployment-invalid-model
+  - deployment-missing-model
+  result: fail
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - deployment-invalid-model
+  - deployment-missing-model
+  - deployment-valid-serve
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - deployment-invalid-model
+  - deployment-missing-model
+  - deployment-valid-serve
+  result: pass
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - deployment-invalid-model
+  - deployment-missing-model
+  - deployment-valid-serve
+  result: pass
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - deployment-invalid-model
+  - deployment-missing-model
+  - deployment-valid-serve
+  result: pass
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - statefulset-invalid-stage
+  - statefulset-missing-stage
+  - statefulset-valid-serve
+  result: pass
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - statefulset-invalid-stage
+  - statefulset-missing-stage
+  - statefulset-valid-serve
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - statefulset-valid-serve
+  result: pass
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - statefulset-invalid-stage
+  - statefulset-missing-stage
+  result: fail
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - statefulset-invalid-stage
+  - statefulset-missing-stage
+  - statefulset-valid-serve
+  result: pass
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: StatefulSet
+  resources:
+  - statefulset-invalid-stage
+  - statefulset-missing-stage
+  - statefulset-valid-serve
+  result: pass
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-sandbox-unlabelled
+  result: skip
+- policy: require-ml-experiment
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - other-namespace-unlabelled
+  - sandbox-unlabelled
+  result: skip
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-sandbox-unlabelled
+  result: skip
+- policy: require-ml-model
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - other-namespace-unlabelled
+  - sandbox-unlabelled
+  result: skip
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-sandbox-unlabelled
+  result: skip
+- policy: require-ml-stage
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - other-namespace-unlabelled
+  - sandbox-unlabelled
+  result: skip
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-sandbox-unlabelled
+  result: skip
+- policy: require-ml-team
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - other-namespace-unlabelled
+  - sandbox-unlabelled
+  result: skip
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-sandbox-unlabelled
+  result: skip
+- policy: validate-ml-env
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - other-namespace-unlabelled
+  - sandbox-unlabelled
+  result: skip
