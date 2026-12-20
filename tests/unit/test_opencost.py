@@ -518,3 +518,43 @@ def test_all_seven_fixture_sums_match_an_independent_decimal_parse() -> None:
         ),
         Decimal(0),
     )
+
+
+# ------------------------------------------------------------------ history guard (pure rules)
+
+
+def _rows(*specs: tuple[str, str, str]) -> list[Any]:
+    return [
+        opencost.K8sAllocation(
+            day=DAY, cluster="k", namespace="ns", pod=p, cpu_core_hours=Decimal(c),
+            ram_byte_hours=Decimal(r), cpu_cost=Decimal("1"),
+        )
+        for p, c, r in specs
+    ]  # fmt: skip
+
+
+def _shrink(stored: list[Any], new: list[Any], tol: str = "0.05") -> str | None:
+    cov = opencost.coverage_of(stored)
+    pods = {(r.namespace, r.pod) for r in stored if r.pod != opencost.IDLE_POD}
+    return opencost.assess_shrink(cov, pods, new, Decimal(tol))
+
+
+def test_hours_and_pods_decide_not_money() -> None:
+    stored = _rows(("a", "24", "100"), ("b", "24", "100"))
+    cheaper = [r.model_copy(update={"cpu_cost": Decimal("0.01")}) for r in stored]
+    assert _shrink(stored, cheaper) is None  # a price correction is not data loss
+    assert _shrink(stored, _rows(("a", "24", "100"), ("b", "24", "100"), ("c", "1", "1"))) is None
+
+
+def test_the_tolerance_boundary_is_inclusive_of_exactly_five_percent() -> None:
+    stored = _rows(("a", "100", "100"))
+    assert _shrink(stored, _rows(("a", "95", "100"))) is None  # exactly -5 %
+    assert "cpu core-hours" in (_shrink(stored, _rows(("a", "94.9", "100"))) or "")
+
+
+def test_missing_pods_are_flagged_idle_rows_never_count() -> None:
+    stored = _rows(("a", "10", "10"), ("b", "10", "10"), ("c", "10", "10"), ("d", "10", "10"))
+    assert "1 of 4 stored pods" in (_shrink(stored, stored[:3]) or "")
+    idle = [*stored, *_rows((opencost.IDLE_POD, "99", "99"))]
+    assert _shrink(idle, stored) is None  # losing the idle row is not lost pod history
+    assert _shrink([], stored) is None  # nothing stored, nothing to lose

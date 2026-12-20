@@ -86,7 +86,7 @@ For macOS MLflow forwards use 127.0.0.1:5000 explicitly to avoid AirPlay on IPv6
 
 The preflight blocks even an independent OpenCost upgrade. Keep the shared
 cluster unchanged until a coordinated maintenance window, a tested restore
-and collector protection against shrinking finalized days are available.
+and collector protection against shrinking finalized days are available. The OpenCost collector now has that protection (decision C13: set `history_floor` to the recorded switch instant); it does not replace the backup and restore requirements.
 
 Before the switch, ingest and freeze all closed UTC days. Save the database
 snapshot and watermark together. Export hourly and daily per-model

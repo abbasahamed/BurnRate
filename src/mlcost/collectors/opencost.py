@@ -35,6 +35,10 @@ and maps every allocation to :class:`~mlcost.models.K8sAllocation`. What the liv
 * **Windows.** An allocation's ``window`` is the enclosing query window and must be exactly the
   requested UTC day (also while the day is in progress); the pod's own ``start``/``end`` is its
   lifetime and only has to lie inside it. A contradictory window fails before any write.
+* **History protection.** A finalised day is never replaced by a response that shows less
+  history than what is stored (decision C13): resource-hours or the pod set fell by more than
+  the tolerance, or the day is before a declared ``history_floor``. Cost differences alone are
+  corrections, not loss. Explicit ``refresh_days`` with a reason override and are audited.
 * **Replace, not append, under a lock.** A re-collected day *replaces* that day's rows for the
   cluster, in one transaction with its watermark. The transaction first takes an advisory lock
   on (cluster, day), so two collectors never interleave their stale-row delete and insert (the
@@ -49,9 +53,10 @@ and maps every allocation to :class:`~mlcost.models.K8sAllocation`. What the liv
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
@@ -489,6 +494,7 @@ def replace_day(
     rows: list[K8sAllocation],
     *,
     ingested_at: datetime,
+    guard: Callable[[], None] | None = None,
 ) -> int | None:
     """Replace one (day, cluster) with ``rows``; return rows written, or None if superseded.
 
@@ -508,6 +514,8 @@ def replace_day(
     ).fetchone()
     if newest is not None and newest[0] is not None and newest[0] > ingested_at:
         return None
+    if guard is not None:
+        guard()  # may raise HistoryProtected before anything is deleted
     keys = [(r.namespace, r.pod, r.node) for r in rows]
     namespaces = [k[0] for k in keys]
     pods = [k[1] for k in keys]
@@ -602,6 +610,109 @@ def update_resume_state(
     )
 
 
+# ----------------------------------------------------------------------------- history guard
+
+log = logging.getLogger("mlcost.opencost")
+SHRINK_TOLERANCE: Final = Decimal("0.05")
+PROTECTED_KEPT: Final = 30
+
+
+@dataclass(frozen=True, slots=True)
+class Coverage:
+    """How much *history* a day's rows show: usage hours and distinct pods, never money."""
+
+    pods: int
+    cpu_core_hours: Decimal
+    gpu_hours: Decimal
+    ram_byte_hours: Decimal
+
+    def describe(self) -> str:
+        return (
+            f"{self.pods} pods, {self.cpu_core_hours} cpu core-hours, "
+            f"{self.gpu_hours} gpu-hours, {self.ram_byte_hours} ram byte-hours"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ProtectedRefresh:
+    """A re-collection that was refused because it would have replaced finalised history."""
+
+    day: date
+    cluster: str
+    reason: str
+
+
+class HistoryProtected(Exception):  # noqa: N818 - control flow inside one transaction, not an error
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def coverage_of(rows: Collection[K8sAllocation]) -> Coverage:
+    real = [r for r in rows if r.pod != IDLE_POD]
+    return Coverage(
+        len({(r.namespace, r.pod) for r in real}),
+        sum((r.cpu_core_hours for r in real), Decimal(0)),
+        sum((r.gpu_hours for r in real), Decimal(0)),
+        sum((r.ram_byte_hours for r in real), Decimal(0)),
+    )
+
+
+def assess_shrink(
+    stored: Coverage,
+    stored_pods: set[tuple[str, str]],
+    new_rows: Collection[K8sAllocation],
+    tolerance: Decimal,
+) -> str | None:
+    """Why ``new_rows`` show less history than ``stored``, or None if they do not.
+
+    Only usage (core-, GPU- and byte-hours) and the pod set count. A price correction changes
+    money but not hours, so it is never flagged; a metrics store that lost its history loses
+    hours and pods together.
+    """
+    new = coverage_of(new_rows)
+    floor = Decimal(1) - tolerance
+    reasons: list[str] = []
+    for label, was, now in (
+        ("cpu core-hours", stored.cpu_core_hours, new.cpu_core_hours),
+        ("gpu-hours", stored.gpu_hours, new.gpu_hours),
+        ("ram byte-hours", stored.ram_byte_hours, new.ram_byte_hours),
+    ):
+        if was > 0 and now < was * floor:
+            reasons.append(f"{label} fell from {was} to {now}")
+    new_pods = {(r.namespace, r.pod) for r in new_rows if r.pod != IDLE_POD}
+    gone = stored_pods - new_pods
+    if stored_pods and Decimal(len(gone)) > Decimal(len(stored_pods)) * tolerance:
+        reasons.append(f"{len(gone)} of {len(stored_pods)} stored pods are missing")
+    if not reasons:
+        return None
+    return "less history than stored: " + "; ".join(reasons)
+
+
+def finalised_coverage(
+    conn: psycopg.Connection[Any], day: date, cluster: str
+) -> tuple[Coverage, set[tuple[str, str]]] | None:
+    """Coverage of a day's stored rows; None if none are stored or any is provisional."""
+    found = conn.execute(
+        """
+        SELECT namespace, pod, cpu_core_hours, gpu_hours, ram_byte_hours, provisional
+        FROM k8s_allocations WHERE day = %s AND cluster = %s
+        """,
+        (day, cluster),
+    ).fetchall()
+    if not found or any(row[5] for row in found):
+        return None
+    real = [r for r in found if r[1] != IDLE_POD]
+    pods = {(r[0], r[1]) for r in real}
+    coverage = Coverage(
+        len(pods),
+        sum((r[2] for r in real), Decimal(0)),
+        sum((r[3] for r in real), Decimal(0)),
+        sum((r[4] for r in real), Decimal(0)),
+    )
+    return coverage, pods
+
+
 class OpenCostCollector:
     """Upserts OpenCost allocations into ``k8s_allocations`` one UTC day at a time.
 
@@ -625,7 +736,22 @@ class OpenCostCollector:
         clock: Callable[[], datetime] = _wall_clock,
         sleep: Callable[[float], None] = time.sleep,
         settle_s: float = SETTLE_S,
+        history_floor: datetime | None = None,
+        shrink_tolerance: Decimal = SHRINK_TOLERANCE,
+        refresh_days: Collection[date] = (),
+        refresh_reason: str = "",
+        strict_history: bool = False,
     ) -> None:
+        if refresh_days and not refresh_reason.strip():
+            raise ValueError("refresh_days requires a refresh_reason (it is written to the audit)")
+        if history_floor is not None:
+            history_floor = require_utc(history_floor, "history_floor")
+        self.history_floor = history_floor
+        self.shrink_tolerance = shrink_tolerance
+        self.refresh_days = frozenset(refresh_days)
+        self.refresh_reason = refresh_reason.strip()
+        self.strict_history = strict_history
+        self.protected: list[ProtectedRefresh] = []
         self.settle_s = settle_s
         self.base_url = base_url
         self.cluster = cluster
@@ -637,6 +763,84 @@ class OpenCostCollector:
         self.clock = clock
         self.sleep = sleep
 
+    def _guard(
+        self,
+        conn: psycopg.Connection[Any],
+        day: date,
+        rows: list[K8sAllocation],
+        audit: dict[str, JsonValue],
+        fetched_at: datetime,
+    ) -> None:
+        """Runs under the day lock, before anything is deleted: refuse or allow the replacement."""
+        stored = finalised_coverage(conn, day, self.cluster)
+        if stored is None:
+            return  # nothing finalised stored: a first or provisional day is simply replaced
+        coverage, pods = stored
+        floor = self.history_floor
+        reason: str | None = None
+        if floor is not None and day_start(day) < floor:
+            reason = (
+                f"history floor: {day} starts before {floor.isoformat()}, "
+                "the earliest instant the metrics history is trusted from"
+            )
+        else:
+            reason = assess_shrink(coverage, pods, rows, self.shrink_tolerance)
+        if reason is None:
+            return
+        if day in self.refresh_days:
+            audit.update(
+                {
+                    "day": day.isoformat(),
+                    "reason": self.refresh_reason,
+                    "at": fetched_at.isoformat(),
+                    "guard": reason,
+                    "stored": coverage.describe(),
+                    "new": coverage_of(rows).describe(),
+                }
+            )
+            return
+        raise HistoryProtected(reason)
+
+    def _record_protected(
+        self,
+        conn: psycopg.Connection[Any],
+        day: date,
+        reason: str,
+        snap: Snapshot,
+        end: datetime,
+    ) -> None:
+        """Keep the stored day, report the refusal durably, and do not leave the day pending."""
+        entry = ProtectedRefresh(day, self.cluster, reason)
+        self.protected.append(entry)
+        log.warning(
+            "OpenCost history protected: %s %s kept, refresh refused (%s)",
+            self.cluster,
+            day,
+            reason,
+        )
+        reached = min(end, day_start(day) + timedelta(days=1))
+
+        def change(state: dict[str, JsonValue], pending: dict[str, str | None]) -> None:
+            kept = state.get("protected")
+            history = list(kept) if isinstance(kept, list) else []
+            history.append(
+                {"day": day.isoformat(), "reason": reason, "at": snap.fetched_at.isoformat()}
+            )
+            state["protected"] = history[-PROTECTED_KEPT:]
+            pending.pop(day.isoformat(), None)  # the stored day is final: do not hold the watermark
+            old = state.get("through")
+            state["through"] = (
+                max(reached, datetime.fromisoformat(old)) if isinstance(old, str) else reached
+            ).isoformat()
+
+        with conn.transaction():
+            update_resume_state(conn, self.cluster, change, fallback=reached)
+        if self.strict_history:
+            raise CollectorError(
+                f"OpenCost history protected for {self.cluster} {day}: {reason}",
+                partial=None,
+            )
+
     def collect(self, since: datetime, until: datetime) -> CollectResult:
         days = utc_days(since, until)
         end = require_utc(until, "until")
@@ -644,6 +848,7 @@ class OpenCostCollector:
         touched: set[date] = set()
         provisional: set[date] = set()
         empty: list[str] = []
+        self.protected = []
 
         def partial() -> CollectResult:
             return CollectResult(
@@ -690,53 +895,81 @@ class OpenCostCollector:
                         settle_s=self.settle_s,
                     )
                     rows = snap.rows
-                    with conn.transaction():
-                        written = replace_day(
-                            conn, day, self.cluster, rows, ingested_at=snap.fetched_at
-                        )
-                        if written is None:
-                            continue  # a newer snapshot is already stored; change nothing
-                        seen_empty: list[JsonValue] = [*empty, *([] if rows else [day.isoformat()])]
-                        reached = min(end, snap.cutoff, day_start(day) + timedelta(days=1))
+                    audit: dict[str, JsonValue] = {}
 
-                        def settle(
-                            state: dict[str, JsonValue],
-                            pending: dict[str, str | None],
-                            day: date = day,
-                            snap: Snapshot = snap,
-                            reached: datetime = reached,
-                        ) -> None:
-                            key = day.isoformat()
-                            if snap.provisional:
-                                before = pending.get(key)
-                                mine = max(day_start(day), reached)
-                                pending[key] = (
-                                    max(mine, datetime.fromisoformat(before)).isoformat()
-                                    if before
-                                    else mine.isoformat()
-                                )
-                                return
-                            pending.pop(key, None)
-                            old = state.get("through")
-                            best = (
-                                max(reached, datetime.fromisoformat(old))
-                                if isinstance(old, str)
-                                else reached
+                    def guard(
+                        day: date = day,
+                        rows: list[K8sAllocation] = rows,
+                        audit: dict[str, JsonValue] = audit,
+                        fetched_at: datetime = snap.fetched_at,
+                    ) -> None:
+                        self._guard(conn, day, rows, audit, fetched_at)
+
+                    try:
+                        with conn.transaction():
+                            written = replace_day(
+                                conn,
+                                day,
+                                self.cluster,
+                                rows,
+                                ingested_at=snap.fetched_at,
+                                guard=guard,
                             )
-                            state["through"] = best.isoformat()
+                            if written is None:
+                                continue  # a newer snapshot is already stored; change nothing
+                            seen_empty: list[JsonValue] = [
+                                *empty,
+                                *([] if rows else [day.isoformat()]),
+                            ]
+                            reached = min(end, snap.cutoff, day_start(day) + timedelta(days=1))
 
-                        update_resume_state(
-                            conn,
-                            self.cluster,
-                            settle,
-                            last={
-                                "cluster": self.cluster,
-                                "through_day": day.isoformat(),
-                                "provisional": snap.provisional,
-                                "empty_days": seen_empty[-EMPTY_DAYS_KEPT:],
-                            },
-                            fallback=reached,
-                        )
+                            def settle(
+                                state: dict[str, JsonValue],
+                                pending: dict[str, str | None],
+                                day: date = day,
+                                snap: Snapshot = snap,
+                                reached: datetime = reached,
+                                audit: dict[str, JsonValue] = audit,
+                            ) -> None:
+                                if audit:
+                                    kept = state.get("refreshes")
+                                    history = list(kept) if isinstance(kept, list) else []
+                                    history.append(audit)
+                                    state["refreshes"] = history[-PROTECTED_KEPT:]
+                                key = day.isoformat()
+                                if snap.provisional:
+                                    before = pending.get(key)
+                                    mine = max(day_start(day), reached)
+                                    pending[key] = (
+                                        max(mine, datetime.fromisoformat(before)).isoformat()
+                                        if before
+                                        else mine.isoformat()
+                                    )
+                                    return
+                                pending.pop(key, None)
+                                old = state.get("through")
+                                best = (
+                                    max(reached, datetime.fromisoformat(old))
+                                    if isinstance(old, str)
+                                    else reached
+                                )
+                                state["through"] = best.isoformat()
+
+                            update_resume_state(
+                                conn,
+                                self.cluster,
+                                settle,
+                                last={
+                                    "cluster": self.cluster,
+                                    "through_day": day.isoformat(),
+                                    "provisional": snap.provisional,
+                                    "empty_days": seen_empty[-EMPTY_DAYS_KEPT:],
+                                },
+                                fallback=reached,
+                            )
+                    except HistoryProtected as refused:
+                        self._record_protected(conn, day, refused.reason, snap, end)
+                        continue
                     if rows:
                         rows_written += written
                         touched.add(day)
