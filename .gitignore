@@ -25,6 +25,7 @@ secrets/
 
 # Billing exports and generated data
 /data/
+ground_truth.csv
 *.parquet
 *.csv.gz
 # Small hand-written golden datasets are allowed (BUILD_PLAN: tests/golden/ only)
