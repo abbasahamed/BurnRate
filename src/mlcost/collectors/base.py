@@ -100,14 +100,37 @@ def read_watermark(conn: psycopg.Connection[Any], source: Source) -> IngestWater
     return IngestWatermark(source=Source(row[0]), last_success_at=row[1], cursor=row[2])
 
 
-def write_watermark(conn: psycopg.Connection[Any], watermark: IngestWatermark) -> None:
+def write_watermark(
+    conn: psycopg.Connection[Any], watermark: IngestWatermark, *, monotonic: bool = True
+) -> None:
     """Upsert the watermark in the caller's transaction (it never commits).
 
-    The stored ``last_success_at`` only moves forward, and the stored cursor is replaced only
-    when ``watermark.last_success_at`` is not older than the stored value. An older write is a
-    no-op, so a back-fill of an old range cannot rewind a live collector.
+    By default the stored ``last_success_at`` only moves forward, and the stored cursor is
+    replaced only when ``watermark.last_success_at`` is not older than the stored value. An
+    older write is a no-op, so a back-fill of an old range cannot rewind a live collector.
+
+    ``monotonic=False`` stores exactly what it is given, including an earlier time. A collector
+    that tracks its own unfinished work (OpenCost's pending days) uses it, under its own
+    ``advisory_lock``, because "the earliest instant not yet settled" can legitimately move back
+    when an older unit is registered or commits late.
     """
     cursor: dict[str, JsonValue] = watermark.cursor
+    params = {
+        "source": watermark.source.value,
+        "at": watermark.last_success_at,
+        "cursor": Jsonb(cursor),
+    }
+    if not monotonic:
+        conn.execute(
+            """
+            INSERT INTO ingest_watermarks AS w (source, last_success_at, cursor)
+            VALUES (%(source)s, %(at)s, %(cursor)s)
+            ON CONFLICT (source) DO UPDATE SET
+                cursor = EXCLUDED.cursor, last_success_at = EXCLUDED.last_success_at
+            """,
+            params,
+        )
+        return
     conn.execute(
         """
         INSERT INTO ingest_watermarks AS w (source, last_success_at, cursor)
@@ -117,9 +140,5 @@ def write_watermark(conn: psycopg.Connection[Any], watermark: IngestWatermark) -
                           THEN EXCLUDED.cursor ELSE w.cursor END,
             last_success_at = GREATEST(w.last_success_at, EXCLUDED.last_success_at)
         """,
-        {
-            "source": watermark.source.value,
-            "at": watermark.last_success_at,
-            "cursor": Jsonb(cursor),
-        },
+        params,
     )

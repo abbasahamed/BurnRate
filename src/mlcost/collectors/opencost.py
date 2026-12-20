@@ -63,6 +63,7 @@ from mlcost.collectors.base import (
     UpstreamError,
     advisory_lock,
     day_start,
+    read_watermark,
     require_utc,
     utc_days,
     write_watermark,
@@ -271,48 +272,46 @@ def parse_allocation_response(
 def _check_windows(
     name: str, allocation: Mapping[str, Any], first: datetime, last: datetime
 ) -> None:
-    """Validate the two different time ranges an allocation carries.
+    """Validate the two different time ranges an allocation carries, endpoint by endpoint.
 
-    ``window`` is the *enclosing* window the query asked for: it must be exactly the requested
-    UTC day, also on a day still in progress (OpenCost does not clip it to now). ``start`` and
-    ``end`` are the pod's own *lifetime* inside that window: any shorter span is fine, one that
-    reaches outside the window or runs backwards is not. A missing field is not a contradiction.
+    ``window`` is the *enclosing* window the query asked for: a supplied ``start`` must be exactly
+    the requested UTC day start and a supplied ``end`` exactly its end (also while the day is in
+    progress; OpenCost does not clip it). ``start`` and ``end`` of the allocation are the pod's
+    own *lifetime*: each supplied value must lie inside the day, ``start`` not after ``end``.
+    Every supplied endpoint is checked on its own, so a one-sided window is still validated; an
+    absent key is fine, but a present one must be a timezone-aware RFC 3339 string (null, a
+    boolean, a number or an empty string is malformed and rejected).
     """
     window = allocation.get("window")
     if window is not None and not isinstance(window, dict):
         raise UpstreamError(f"allocation {name!r}: window must be an object")
-    win_start, win_end = first, last
-    if window:
-        if window.get("start"):
-            win_start = _parse_time(window["start"], name)
-            if win_start != first:
+    for key, expected in (("start", first), ("end", last)):
+        if window and key in window:
+            got = _parse_time(window[key], name, f"window.{key}")
+            if got != expected:
                 raise UpstreamError(
-                    f"allocation {name!r}: window starts {window['start']}, expected "
-                    f"{first:%Y-%m-%dT%H:%M:%SZ}"
+                    f"allocation {name!r}: window.{key} is {window[key]}, expected "
+                    f"{expected:%Y-%m-%dT%H:%M:%SZ} (an allocation window is one UTC day)"
                 )
-        if window.get("end"):
-            win_end = _parse_time(window["end"], name)
-            if win_end != last:
-                raise UpstreamError(
-                    f"allocation {name!r}: window ends {window['end']}, expected "
-                    f"{last:%Y-%m-%dT%H:%M:%SZ} (an allocation window is one UTC day)"
-                )
-    born = _parse_time(allocation["start"], name) if allocation.get("start") else None
-    died = _parse_time(allocation["end"], name) if allocation.get("end") else None
-    if (born and born < win_start) or (died and died > win_end) or (born and died and born > died):
-        raise UpstreamError(
-            f"allocation {name!r}: lifetime {allocation.get('start')}..{allocation.get('end')} "
-            f"is outside its window {win_start:%FT%TZ}..{win_end:%FT%TZ}"
-        )
+    born = _parse_time(allocation["start"], name, "start") if "start" in allocation else None
+    died = _parse_time(allocation["end"], name, "end") if "end" in allocation else None
+    for label, value in (("start", born), ("end", died)):
+        if value is not None and not first <= value <= last:
+            raise UpstreamError(
+                f"allocation {name!r}: lifetime {label} {allocation[label]} is outside its "
+                f"window {first:%FT%TZ}..{last:%FT%TZ}"
+            )
+    if born is not None and died is not None and born > died:
+        raise UpstreamError(f"allocation {name!r}: lifetime start is after its end")
 
 
-def _parse_time(value: object, name: str) -> datetime:
+def _parse_time(value: object, name: str, field: str = "window") -> datetime:
+    if not isinstance(value, str) or not value:
+        raise UpstreamError(f"allocation {name!r}: {field} must be a time string, got {value!r}")
     try:
-        return require_utc(datetime.fromisoformat(str(value).replace("Z", "+00:00")), "window")
+        return require_utc(datetime.fromisoformat(value.replace("Z", "+00:00")), field)
     except ValueError as exc:
-        raise UpstreamError(
-            f"allocation {name!r} has a bad window/lifetime time {value!r}"
-        ) from exc
+        raise UpstreamError(f"allocation {name!r} has a bad {field} time {value!r}") from exc
 
 
 # ----------------------------------------------------------------------------- HTTP
@@ -525,6 +524,80 @@ def replace_day(
     return db.upsert_rows(conn, "k8s_allocations", payload, IDENTITY)
 
 
+# ----------------------------------------------------------------------------- resume state
+
+
+def _cluster_state(cursor: Mapping[str, JsonValue], cluster: str) -> dict[str, JsonValue]:
+    clusters = cursor.get("clusters")
+    state = clusters.get(cluster) if isinstance(clusters, dict) else None
+    return dict(state) if isinstance(state, dict) else {}
+
+
+def _pending(state: Mapping[str, JsonValue]) -> dict[str, str | None]:
+    raw = state.get("pending")
+    if not isinstance(raw, dict):
+        return {}
+    return {str(day): (str(v) if isinstance(v, str) else None) for day, v in raw.items()}
+
+
+def _resume_point(clusters: Mapping[str, JsonValue]) -> datetime | None:
+    """The earliest instant of any cluster that is not yet settled, else its settled frontier.
+
+    For one cluster: ``min(through, every pending day's progress)`` where a pending day that
+    was never stored has its day start as progress. The source's watermark is the minimum over
+    clusters, so one cluster's progress can never hide another cluster's unfinished day.
+    """
+    points: list[datetime] = []
+    for raw in clusters.values():
+        if not isinstance(raw, dict):
+            continue
+        mine: list[datetime] = []
+        if isinstance(raw.get("through"), str):
+            mine.append(datetime.fromisoformat(str(raw["through"])))
+        for day, progress in _pending(raw).items():
+            begin = day_start(date.fromisoformat(day))
+            mine.append(max(begin, datetime.fromisoformat(progress)) if progress else begin)
+        if mine:
+            points.append(min(mine))
+    return min(points) if points else None
+
+
+def update_resume_state(
+    conn: psycopg.Connection[Any],
+    cluster: str,
+    change: Callable[[dict[str, JsonValue], dict[str, str | None]], None],
+    *,
+    last: Mapping[str, JsonValue] | None = None,
+    fallback: datetime,
+) -> None:
+    """Apply ``change(state, pending)`` to one cluster's durable state and store the watermark.
+
+    Runs inside the caller's transaction. It first takes the source-wide advisory lock, so every
+    read-modify-write of the shared cursor is serial (lock order is always day lock, then this
+    one). The watermark is then recomputed from all clusters and written non-monotonically: it
+    legitimately moves back when an unsettled day is registered or commits behind newer progress.
+    """
+    advisory_lock(conn, "opencost", "watermark")
+    stored = read_watermark(conn, Source.OPENCOST)
+    cursor: dict[str, JsonValue] = dict(stored.cursor) if stored else {}
+    clusters_raw = cursor.get("clusters")
+    clusters: dict[str, JsonValue] = dict(clusters_raw) if isinstance(clusters_raw, dict) else {}
+    state = _cluster_state(cursor, cluster)
+    pending = _pending(state)
+    change(state, pending)
+    state["pending"] = dict(sorted(pending.items()))
+    clusters[cluster] = state
+    cursor["clusters"] = clusters
+    if last:
+        cursor.update(last)
+    resume = _resume_point(clusters) or fallback
+    write_watermark(
+        conn,
+        IngestWatermark(source=Source.OPENCOST, last_success_at=resume, cursor=cursor),
+        monotonic=False,
+    )
+
+
 class OpenCostCollector:
     """Upserts OpenCost allocations into ``k8s_allocations`` one UTC day at a time.
 
@@ -580,6 +653,25 @@ class OpenCostCollector:
             return partial()
         try:
             with db.connect(self.database_url) as conn:
+                # Register every requested day as unsettled *before* any fetch, durably. A later
+                # day committing first, a crash or a failed fetch then cannot move the watermark
+                # past a day that is not finished.
+                with conn.transaction():
+
+                    def register(
+                        state: dict[str, JsonValue], pending: dict[str, str | None]
+                    ) -> None:
+                        through = state.get("through")
+                        frontier = (
+                            datetime.fromisoformat(through) if isinstance(through, str) else None
+                        )
+                        for day in days:
+                            # a day already behind the settled frontier is re-collected without
+                            # being reopened, so a failed refresh leaves the watermark unchanged
+                            if frontier is None or day_start(day) + timedelta(days=1) > frontier:
+                                pending.setdefault(day.isoformat(), None)
+
+                    update_resume_state(conn, self.cluster, register, fallback=day_start(days[0]))
                 for day in days:
                     snap = fetch_snapshot(
                         self.base_url,
@@ -600,21 +692,46 @@ class OpenCostCollector:
                         )
                         if written is None:
                             continue  # a newer snapshot is already stored; change nothing
-                        # Progress comes from the snapshot's own cutoff, never a later clock
-                        # reading, and never passes this day: later days are not ingested yet.
-                        reached = min(end, snap.cutoff, day_start(day) + timedelta(days=1))
                         seen_empty: list[JsonValue] = [*empty, *([] if rows else [day.isoformat()])]
-                        cursor: dict[str, JsonValue] = {
-                            "cluster": self.cluster,
-                            "through_day": day.isoformat(),
-                            "provisional": snap.provisional,
-                            "empty_days": seen_empty[-EMPTY_DAYS_KEPT:],
-                        }
-                        write_watermark(
+                        reached = min(end, snap.cutoff, day_start(day) + timedelta(days=1))
+
+                        def settle(
+                            state: dict[str, JsonValue],
+                            pending: dict[str, str | None],
+                            day: date = day,
+                            snap: Snapshot = snap,
+                            reached: datetime = reached,
+                        ) -> None:
+                            key = day.isoformat()
+                            if snap.provisional:
+                                before = pending.get(key)
+                                mine = max(day_start(day), reached)
+                                pending[key] = (
+                                    max(mine, datetime.fromisoformat(before)).isoformat()
+                                    if before
+                                    else mine.isoformat()
+                                )
+                                return
+                            pending.pop(key, None)
+                            old = state.get("through")
+                            best = (
+                                max(reached, datetime.fromisoformat(old))
+                                if isinstance(old, str)
+                                else reached
+                            )
+                            state["through"] = best.isoformat()
+
+                        update_resume_state(
                             conn,
-                            IngestWatermark(
-                                source=self.source, last_success_at=reached, cursor=cursor
-                            ),
+                            self.cluster,
+                            settle,
+                            last={
+                                "cluster": self.cluster,
+                                "through_day": day.isoformat(),
+                                "provisional": snap.provisional,
+                                "empty_days": seen_empty[-EMPTY_DAYS_KEPT:],
+                            },
+                            fallback=reached,
                         )
                     if rows:
                         rows_written += written

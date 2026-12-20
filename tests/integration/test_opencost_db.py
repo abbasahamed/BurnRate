@@ -290,6 +290,17 @@ def test_a_failed_day_keeps_earlier_days_and_does_not_advance_the_watermark(
     assert mark.cursor["through_day"] == "2026-12-17"
 
 
+def assert_only_registered(conn: psycopg.Connection[Any]) -> None:
+    """A failed first day stores no data; it leaves the day registered as unsettled, so the
+    watermark resumes at the day's own start instead of vanishing."""
+    mark = read_watermark(conn, Source.OPENCOST)
+    assert mark is not None
+    since, _ = day_range(FIXTURE_DAY)
+    assert mark.last_success_at == since
+    state = mark.cursor["clusters"][CLUSTER]  # type: ignore[index,call-overload]
+    assert state["pending"] == {FIXTURE_DAY.isoformat(): None}  # type: ignore[index]
+
+
 @respx.mock
 def test_an_unreachable_opencost_on_the_first_day_writes_nothing(
     database_url: str, conn: psycopg.Connection[Any]
@@ -298,7 +309,8 @@ def test_an_unreachable_opencost_on_the_first_day_writes_nothing(
     with pytest.raises(UpstreamError, match="unreachable") as caught:
         collector(database_url).collect(*day_range(FIXTURE_DAY))
     assert caught.value.partial is not None and caught.value.partial.rows_written == 0
-    assert rows(conn) == [] and read_watermark(conn, Source.OPENCOST) is None
+    assert rows(conn) == []
+    assert_only_registered(conn)
 
 
 @respx.mock
@@ -310,7 +322,8 @@ def test_a_malformed_response_is_not_stored(
     serve({FIXTURE_DAY: bad})
     with pytest.raises(UpstreamError, match="not a number"):
         collector(database_url).collect(*day_range(FIXTURE_DAY))
-    assert rows(conn) == [] and read_watermark(conn, Source.OPENCOST) is None
+    assert rows(conn) == []
+    assert_only_registered(conn)
 
 
 @respx.mock
@@ -319,7 +332,7 @@ def test_a_write_failure_rolls_back_rows_and_watermark_together(
 ) -> None:
     serve({FIXTURE_DAY: fixture_body()})
 
-    def explode(_conn: Any, _watermark: IngestWatermark) -> None:
+    def explode(_conn: Any, _watermark: IngestWatermark, **_kw: Any) -> None:
         raise psycopg.OperationalError("disk full")
 
     monkeypatch.setattr(opencost, "write_watermark", explode)

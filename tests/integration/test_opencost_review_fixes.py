@@ -374,3 +374,58 @@ def test_postgres_sums_match_an_independent_decimal_parse_of_the_fixture(url: st
     assert actual[0] == 53
     assert dict(zip(wanted, actual[1:], strict=True)) == expected
     print("RECONCILIATION", {k: str(v) for k, v in expected.items()})
+
+
+# ----------------------------------------------------------------------------- 3b. each endpoint
+
+
+def lifetime_body(**fields: Any) -> dict[str, Any]:
+    body = snapshot("node-a", "99.0")
+    allocation = body["data"][0]["ml-train/p"]
+    allocation.pop("window", None)
+    allocation.update(fields)
+    return body
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"window": {"start": "2026-12-22T00:00:00Z"}},  # only a start, beyond the day
+        {"window": {"end": "2026-12-19T12:00:00Z"}},  # only an end, before the day
+        {"window": {"end": False}},  # a boolean is not a time
+        {"window": {"start": True}},
+        {"window": {"start": 0}},
+        {"window": {"end": ""}},
+        {"window": {"end": None}},
+        {"window": {"start": "2026-12-20T00:00:00Z", "end": 5}},
+        {"start": "2026-12-22T00:00:00Z"},  # lifetime begins after the day
+        {"end": "2026-12-19T12:00:00Z"},  # lifetime ended before the day
+        {"start": False},
+        {"end": ["2026-12-20T00:00:00Z"]},
+        {"window": []},
+    ],
+)
+def test_each_supplied_endpoint_is_validated_on_its_own(url: str, fields: dict[str, Any]) -> None:
+    collector(url, snapshot("node-a", "1.0"), AFTER).collect(SINCE, UNTIL)
+    before = stored(url)
+    with db.connect(url) as conn:
+        mark = read_watermark(conn, Source.OPENCOST)
+    with pytest.raises(UpstreamError):
+        collector(url, lifetime_body(**fields), AFTER + timedelta(hours=1)).collect(SINCE, UNTIL)
+    assert stored(url) == before
+    with db.connect(url) as conn:
+        assert read_watermark(conn, Source.OPENCOST) == mark
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"window": {"start": "2026-12-20T00:00:00Z"}},
+        {"window": {"end": "2026-12-21T00:00:00Z"}},
+        {"start": "2026-12-20T04:00:00Z"},
+        {"end": "2026-12-20T05:00:00Z"},
+        {"window": {"end": "2026-12-21T00:00:00Z"}, "start": "2026-12-20T04:00:00Z"},
+    ],
+)
+def test_legitimate_one_sided_windows_are_kept(url: str, fields: dict[str, Any]) -> None:
+    assert collector(url, lifetime_body(**fields), AFTER).collect(SINCE, UNTIL).rows_written == 1
