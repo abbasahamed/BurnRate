@@ -13,14 +13,16 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 | [PR #2](https://github.com/abbasahamed/BurnRate/pull/2) | Claude Code | 1.3 | 2 |
 | [PR #3](https://github.com/abbasahamed/BurnRate/pull/3) | Codex | 1.1 | 5 |
 | [PR #6](https://github.com/abbasahamed/BurnRate/pull/6) | Claude Code | 1.3 (maintenance) | 0 |
+| [PR #5](https://github.com/abbasahamed/BurnRate/pull/5) | Claude Code | 1.2 | 5 |
 
 ## Running totals (merged PRs only)
 
 | Tool | Planned | Merged |
 | --- | --- | --- |
-| Claude Code | 40 | 6 |
+| Claude Code | 40 | 11 |
 | Antigravity | 30 | 0 |
 | Codex | 30 | 5 |
+| **Total** | 100 | 16 |
 
 ## Notes
 
@@ -60,3 +62,16 @@ Branch `cc/kyverno-metadata-fix`, PR #6. No extra effort points.
   they read labels with `has()` so autogen still checks the template, not the controller.
 - `check_failures.py` compares failures by namespace and count, rejects ambiguous fixtures and
   fails on evaluation errors or an incomplete run (both findings from the PR #2 review).
+
+### Task 1.2: sample ML workloads (Claude Code, 5 points)
+
+Branch `cc/workloads`, PR #5. The plan assigned this task to Antigravity; it was reassigned to
+Claude Code, which built it. The earlier `agy/workloads` branch had no commits and is left
+as it was.
+
+- Trainer and inference images (Python 3.12, scikit-learn, FastAPI), multi-arch and non-root.
+- Manifests for three models across two teams: training Job template, experiment CronJob,
+  inference Deployments, Services and a ServiceMonitor, plus one unlabelled `ml-sandbox` Job.
+- MLflow in `deploy/platform/mlflow.yaml`; `workloads/generate.py` and `make/workloads.mk`.
+- Verified live on `kind-mlcost`: MLflow runs with contract tags, Prometheus request counts,
+  OpenCost cost by `ml-model` and `__unallocated__`, and the task 1.3 policies in Audit.

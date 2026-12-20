@@ -1,0 +1,64 @@
+# DELIBERATELY UNLABELLED (task 1.2). An ad-hoc job someone started in ml-sandbox without any
+# ml-* labels and without MLflow tracking. BurnRate must report its cost as __unallocated__
+# with reason missing_label. Do not add labels: this is the unallocated-cost demo, and
+# ml-sandbox is only audited by Kyverno, never enforced.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: adhoc-feature-backfill
+  namespace: ml-sandbox
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 7200
+  activeDeadlineSeconds: 1200
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: adhoc-feature-backfill  # no ml-* labels, on purpose
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kind.mlcost/pool: train
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: trainer
+        image: burnrate-trainer:0.1.0
+        imagePullPolicy: IfNotPresent
+        args:
+        - --model
+        - scratch
+        - --experiment
+        - adhoc
+        - --algo
+        - rf
+        - --duration
+        - '600'
+        - --tracking
+        - 'off'
+        env:
+        - name: OMP_NUM_THREADS
+          value: '1'
+        resources:
+          requests:
+            cpu: 500m
+            memory: 512Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir: {}
