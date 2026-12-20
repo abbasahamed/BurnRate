@@ -56,6 +56,17 @@ policy require-ml-model -> resource ml-train/Job/churn-train failed:
 1 - validation add label ml-model (the model this workload costs money for, for example ml-model: churn-predictor). See https://github.com/abbasahamed/BurnRate/blob/main/docs/labels.md
 ```
 
+In the cluster, `kubectl apply` reports the same text from the admission webhook:
+
+```text
+Error from server: admission webhook "vpol.validate.kyverno.svc-fail-finegrained-require-ml-model"
+denied the request: Policy require-ml-model failed: add label ml-model (...). See .../docs/labels.md
+```
+
+Each label has its own policy. When several labels are wrong, `kubectl` shows one of the
+failing policies at a time, so fix it and apply again (or run the Kyverno CLI check below to
+see them all at once).
+
 ## Kubernetes examples
 
 These examples are checked against the policies with the Kyverno CLI (see "Checking your
