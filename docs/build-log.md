@@ -14,6 +14,7 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 | [PR #3](https://github.com/abbasahamed/BurnRate/pull/3) | Codex | 1.1 | 5 |
 | [PR #6](https://github.com/abbasahamed/BurnRate/pull/6) | Claude Code | 1.3 (maintenance) | 0 |
 | [PR #5](https://github.com/abbasahamed/BurnRate/pull/5) | Claude Code | 1.2 | 5 |
+| [PR #9](https://github.com/abbasahamed/BurnRate/pull/9) | Codex | 1.1 (monitoring maintenance) | 0 |
 
 ## Running totals (merged PRs only)
 
