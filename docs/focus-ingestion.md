@@ -25,12 +25,32 @@ An omitted object in a nonempty listing is a removal. Publish only finished
 exports and avoid running collection during multipartition replacement.
 
 The cursor records covered windows, object identity, ETag (local SHA-256)
-and contributed hashes. A replacement can change earlier windows. Only
-hashes that disappear from every part are deleted, even if several objects
-share a charge. Identical source rows collapse under the contract's unique
-key. Extending coverage rereads objects. The in-memory snapshot and JSONB
-hash inventory grow with row count. Size them before importing large exports.
-An empty listing cannot replace an existing snapshot.
+and contributed hashes. A replacement can change earlier windows. Validate both UTC endpoints before excluding disjoint rows. Conflicting
+aliases, missing, naive or reversed timestamps block replacement. Validate
+overlapping charges even when their start belongs to another window.
+Extending coverage rereads objects. An empty listing cannot replace history.
+
+Preserve stable line IDs in the export. They contribute to the full source
+hash. Equal amounts with distinct IDs survive. Repeated hashes within an
+object, across parts including cached parts, or in one GCP result abort
+the batch. Check for duplicated parts or obtain stable provider IDs before
+retrying. Never remove a charge based on amount alone. A repeat across
+successful reads remains idempotent. Ordinal identity would require a
+separate contract decision.
+
+Supply AvailabilityZone for instance IDs and instance ARNs, or a canonical
+AWS provider ID. Unresolved EC2 compute rows stop collection to prevent
+double counting. Check zone and instance against node providerID before use.
+
+The review measured about 49 bytes per contributed row in the JSONB
+cursor at 2,000 rows. A million rows projects to about 49 MB of cursor
+data read and rewritten per run. Peak memory is higher because Python
+objects, frames, hash sets and the cursor coexist. No million-row RSS
+measurement or production capacity guarantee exists. A 2,000-row synthetic CSV snapshot peaked at 3,967,260
+Python-traced bytes with a 136,330-byte uncompressed JSON representation.
+This excludes native allocations and database memory. This design is for
+local fixtures. Revisit indexed ownership with a contract review before
+large deployments.
 
 ## Google Cloud
 
@@ -42,8 +62,9 @@ otherwise preserve the original identifier. Validate node IDs against the
 deployment before relying on reconciliation. SKU description remains in the
 source frame and hash because the frozen table stores only the SKU ID.
 
-The adapter prints a dry-run estimate **then executes the bounded query**
-when invoked with a real client. The estimate is not a spending limit.
+Set a positive integer maximum_bytes_billed on FocusCollector or
+read_gcp_billing. Execution requires a dry-run estimate within that cap.
+The execution job enforces the same byte limit independently.
 Use a fake client in tests. Replays deduplicate by full source row. Corrections
 must arrive as additional billing entries. In-place BigQuery replacement is
 outside this adapter's append-only model.

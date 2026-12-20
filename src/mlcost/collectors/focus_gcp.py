@@ -53,7 +53,9 @@ def map_billing_row(row: dict[str, Any]) -> dict[str, Any]:
         "BilledCost": cost,
         "EffectiveCost": effective,
         "BillingCurrency": row.get("currency"),
-        "ChargeCategory": row.get("cost_type"),
+        "ChargeCategory": {"regular": "Usage", "rounding_error": "Adjustment"}.get(
+            str(row.get("cost_type")), row.get("cost_type")
+        ),
         "ProviderName": "Google Cloud",
         "BillingAccountId": row.get("billing_account_id"),
         "SubAccountId": (row.get("project") or {}).get("id"),
@@ -78,6 +80,7 @@ def read_gcp_billing(
     until: datetime | None = None,
     client: Any = None,
     track_gke: bool = True,
+    maximum_bytes_billed: int | None = None,
 ) -> pl.DataFrame:
     """Read [since, until) only. Standard exports require explicit non-GKE mode."""
     start, end = utc_time(since), utc_time(until or datetime.now(UTC))
@@ -107,7 +110,16 @@ def read_gcp_billing(
 
     estimate = client.query(query, job_config=config(True))
     print(f"BigQuery estimated bytes: {estimate.total_bytes_processed}", flush=True)
-    rows = client.query(query, job_config=config(False)).result()
+    if type(maximum_bytes_billed) is not int or maximum_bytes_billed <= 0:
+        raise ValueError("Set a positive maximum_bytes_billed before execution")
+    if (
+        estimate.total_bytes_processed is None
+        or estimate.total_bytes_processed > maximum_bytes_billed
+    ):
+        raise ValueError("Dry run exceeds maximum_bytes_billed or lacks an estimate")
+    job = config(False)
+    job.maximum_bytes_billed = maximum_bytes_billed
+    rows = client.query(query, job_config=job).result()
     return object_frame(
         [map_billing_row(json.loads(r["payload"], parse_float=Decimal)) for r in rows]
     )

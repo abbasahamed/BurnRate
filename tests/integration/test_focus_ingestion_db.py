@@ -94,9 +94,9 @@ def test_s3_changed_etag_and_overlapping_parts(conn, database_url):
     ]
     client.get_paginator.return_value.paginate.return_value = [{"Contents": objects}]
     client.get_object.side_effect = lambda **kw: {
-        "Body": io.BytesIO(bill("5" if kw["IfMatch"] == "new" else "2").encode())
+        "Body": io.BytesIO(bill({"new": "5", "same": "2", "old": "1"}[kw["IfMatch"]]).encode())
     }
-    assert collector.collect(START, START + DAY).rows_written == 1
+    assert collector.collect(START, START + DAY).rows_written == 2
     assert collector.collect(START, START + DAY).rows_written == 0
     assert client.get_object.call_count == 2
     objects[0]["ETag"] = "new"
@@ -171,3 +171,80 @@ def test_empty_object_does_not_erase_history(conn, database_url, tmp_path):
     assert amounts(conn) == [2] and old == mark(conn)
     if hasattr(error.value, "partial"):
         assert error.value.partial.rows_written == 0
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_ambiguous_duplicates_preserve_snapshot(split, tmp_path, conn, database_url):
+    a = tmp_path / "a.csv"
+    a.write_text(bill("7"))
+    c = FocusCollector(Source.AWS_FOCUS, database_url, uri=str(tmp_path))
+    c.collect(START, START + DAY)
+    original = mark(conn)
+    if split:
+        (tmp_path / "b.csv").write_text(bill("7"))
+    else:
+        a.write_text(bill() + bill().splitlines(keepends=True)[1])
+    with pytest.raises(RuntimeError, match="duplicate"):
+        c.collect(START, START + DAY)
+    assert mark(conn) == original and amounts(conn) == [7]
+
+
+def test_distinct_line_ids(tmp_path, conn, database_url):
+    a = tmp_path / "a.csv"
+    header, row = bill().splitlines()
+    a.write_text(f"{header},LineId\n{row},a\n{row},b\n")
+    c = FocusCollector(Source.AWS_FOCUS, database_url, uri=str(a))
+    assert c.collect(START, START + DAY).rows_written == 2
+    assert c.collect(START, START + DAY).rows_written == 0 and amounts(conn) == [2, 2]
+
+
+def test_window_bad_cost_and_uncertain_interval(tmp_path, conn, database_url):
+    a = tmp_path / "a.csv"
+    later = bill("bad", START + 60 * DAY, START + 61 * DAY).splitlines()[1]
+    a.write_text(bill() + later + "\n")
+    c = FocusCollector(Source.AWS_FOCUS, database_url, uri=str(a))
+    assert c.collect(START, START + DAY).rows_written == 1
+    original = mark(conn)
+    for bad in [
+        bill("bad", START - DAY, START + DAY),
+        bill("bad", "?", START + 61 * DAY),
+        bill("2", START + 60 * DAY, START),
+        bill("2", START + 60 * DAY, "?"),
+    ]:
+        a.write_text(bad)
+        with pytest.raises(RuntimeError, match="rejected"):
+            c.collect(START, START + DAY)
+        assert mark(conn) == original and amounts(conn) == [2]
+
+
+def test_concurrent_change(tmp_path, conn, database_url, monkeypatch):
+    a = tmp_path / "a.csv"
+    a.write_text(bill())
+    c = FocusCollector(Source.AWS_FOCUS, database_url, uri=str(a))
+    monkeypatch.setattr(focus_store, "read", Mock(side_effect=[None, object()]))
+    with pytest.raises(RuntimeError, match="Concurrent.*retry"):
+        c.collect(START, START + DAY)
+    assert not amounts(conn) and not mark(conn)
+
+
+def test_gcp_duplicates_abort(conn, database_url, monkeypatch):
+    from mlcost.collectors import focus_gcp
+    from mlcost.collectors.focus import object_frame
+
+    row = focus_gcp.map_billing_row(
+        dict(
+            usage_start_time=START,
+            usage_end_time=START + DAY,
+            cost="1",
+            cost_type="regular",
+            service={"description": "Compute"},
+            currency="USD",
+        )
+    )
+    monkeypatch.setattr(
+        focus_gcp, "read_gcp_billing", lambda *args, **kwargs: object_frame([row, row])
+    )
+    c = FocusCollector(Source.GCP_BILLING, database_url)
+    with pytest.raises(RuntimeError, match="duplicate"):
+        c.collect(START, START + DAY)
+    assert not amounts(conn) and not mark(conn)

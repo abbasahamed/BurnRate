@@ -133,25 +133,42 @@ def _item(row: dict[str, Any], source: Source) -> CostLineItem:
         elif field_name == "tags":
             value = tags_from(value)
         elif field_name == "charge_category":
-            aliases = {
-                "refund": "Credit",
-                "discount": "Credit",
-                "fee": "Purchase",
-                "regular": "Usage",
-                "rounding_error": "Adjustment",
-            }
+            legacy = not (columns.get("chargecategory") or columns.get("charge_category"))
+            aliases = (
+                {"refund": "Credit", "discount": "Credit", "fee": "Purchase"} if legacy else {}
+            )
             value = aliases.get(str(value).casefold(), str(value).title())
+        elif field_name == "billing_currency":
+            value = str(value).upper()
         else:
             value = str(value)
             if not value.strip() or "\x00" in value:
                 raise ValueError(f"invalid {name}")
         fields[field_name] = value
-    if source == Source.AWS_FOCUS and fields.get("resource_id"):
+    if source == Source.AWS_FOCUS:
+        resource = fields.get("resource_id", "")
+        ec2 = fields["service_name"].casefold() in {
+            "amazon elastic compute cloud",
+            "amazon ec2",
+            "ec2",
+        }
+        instance = ec2 and fields.get("service_category", "Compute").casefold() == "compute"
         zone = columns.get("availabilityzone") or columns.get("availability_zone")
-        match = re.fullmatch(
-            r"(?:arn:[^:]+:ec2:[^:]+:[^:]+:instance/)?(i-[0-9a-f]+)", fields["resource_id"]
-        )
-        if zone and match:
+        match = re.fullmatch(r"(?:arn:[^:]+:ec2:[^:]+:[^:]+:instance/)?(i-[0-9a-f]+)", resource)
+        canonical = re.fullmatch(r"aws:///([a-z0-9-]+-[0-9]+[a-z])/i-[0-9a-f]+", resource)
+        if (
+            not match
+            and not canonical
+            and (instance or resource.startswith(("i-", "aws:///")) or ":instance/" in resource)
+        ):
+            raise ValueError(
+                "Unresolved AWS instance identity: supply valid ResourceId and AvailabilityZone"
+            )
+        if canonical and zone and zone != canonical[1]:
+            raise ValueError("Unresolved AWS instance identity: conflicting AvailabilityZone")
+        if match and not re.fullmatch(r"[a-z0-9-]+-[0-9]+[a-z]", str(zone)):
+            raise ValueError("Unresolved AWS instance identity: supply AvailabilityZone")
+        if match:
             fields["resource_id"] = f"aws:///{zone}/{match[1]}"
     original = row.get("ExportRow") if source == Source.GCP_BILLING else None
     return CostLineItem(
@@ -159,12 +176,45 @@ def _item(row: dict[str, Any], source: Source) -> CostLineItem:
     )
 
 
-def normalise_focus_frame(df: pl.DataFrame, source: Source, provider: str) -> FocusNormaliseResult:
+class SnapshotError(RuntimeError):
+    """Only fixed operator-safe diagnostics, never raw provider input."""
+
+
+def _interval(row: dict[str, Any]) -> tuple[datetime, datetime]:
+    def stamp(name: str) -> datetime:
+        keys = {key.casefold() for key in (name, *FOCUS_COLUMN_ALIASES[name])}
+        times = {
+            utc_time(v) for k, v in row.items() if k.casefold() in keys and v not in (None, "")
+        }
+        if len(times) != 1:
+            raise ValueError(f"Missing or ambiguous {name}")
+        return times.pop()
+
+    start, end = stamp("ChargePeriodStart"), stamp("ChargePeriodEnd")
+    if end <= start:
+        raise ValueError("Invalid charge interval")
+    return start, end
+
+
+def normalise_focus_frame(
+    df: pl.DataFrame,
+    source: Source,
+    provider: str,
+    *,
+    windows: list[tuple[datetime, datetime]] | None = None,
+) -> FocusNormaliseResult:
     """ProviderName is required even when the caller supplies a provider hint."""
     result = FocusNormaliseResult()
     for i, row in enumerate(df.iter_rows(named=True)):
         try:
-            result.items.append(_item(row, source))
+            if windows is not None:
+                start, end = _interval(row)
+                if not any(a < end and start < b for a, b in windows):
+                    continue
+            item = _item(row, source)
+            # Validate straddling rows, but retain charge-start ownership for backfills.
+            if windows is None or any(a <= item.charge_period_start < b for a, b in windows):
+                result.items.append(item)
         except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
             reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
             result.rejected.append(RejectedRow(i, reason, row))
@@ -185,6 +235,7 @@ class FocusCollector:
         table: str = "",
         client: Any = None,
         track_gke: bool = True,
+        maximum_bytes_billed: int | None = None,
     ) -> None:
         if source not in (Source.AWS_FOCUS, Source.GCP_BILLING):
             raise ValueError("Expected AWS FOCUS or GCP billing")
@@ -196,6 +247,7 @@ class FocusCollector:
         self.table = (project, dataset, table)
         self.client = client
         self.track_gke = track_gke
+        self.maximum_bytes_billed = maximum_bytes_billed
         self.rejected: list[RejectedRow] = []
 
     def collect(self, since: datetime, until: datetime) -> CollectResult:
@@ -217,6 +269,10 @@ class FocusCollector:
                 if self.rejected
                 else f"{self.source.value} collection failed ({type(exc).__name__})"
             )
+            if isinstance(exc, SnapshotError):
+                message = str(exc)
+            elif any("Unresolved AWS instance" in r.reason for r in self.rejected):
+                message += " (unresolved AWS instance: verify ResourceId and AvailabilityZone)"
             if error is None:
                 raise RuntimeError(message) from None
             raise error(
@@ -243,11 +299,20 @@ class FocusCollector:
                 if old and old.get("table") != table:
                     raise ValueError("GCP watermark belongs to a different export")
                 frame = read_gcp_billing(
-                    *self.table, start, until=end, client=self.client, track_gke=self.track_gke
+                    *self.table,
+                    start,
+                    until=end,
+                    client=self.client,
+                    track_gke=self.track_gke,
+                    maximum_bytes_billed=self.maximum_bytes_billed,
                 )
                 result = normalise_focus_frame(frame, self.source, "Google Cloud")
                 self.rejected = result.rejected
                 items, stale = result.items, set()
+                if len({item.row_hash for item in items}) != len(items):
+                    raise SnapshotError(
+                        "Ambiguous duplicate billing rows: supply unique source IDs"
+                    )
                 cursor = {
                     "table": table,
                     "until": max(end, utc_time(old.get("until", end))).isoformat(),
@@ -263,7 +328,9 @@ class FocusCollector:
                     "SELECT pg_advisory_xact_lock(hashtext(%s))", ("mlcost:" + self.source.value,)
                 )
                 if focus_store.read(conn, self.source) != before:
-                    raise RuntimeError("Concurrent billing collection changed the watermark; retry")
+                    raise SnapshotError(
+                        "Concurrent billing collection changed the watermark; retry"
+                    )
                 written, days = focus_store.save(conn, self.source, items, stale)
                 now = datetime.now(UTC)
                 reached = min(end, now)

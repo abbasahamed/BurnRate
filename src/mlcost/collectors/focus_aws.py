@@ -19,7 +19,7 @@ import polars as pl
 
 from mlcost.models import CostLineItem, Source
 
-from .focus import RejectedRow, normalise_focus_frame, object_frame, utc_time
+from .focus import RejectedRow, SnapshotError, normalise_focus_frame, object_frame, utc_time
 
 
 @dataclass(frozen=True)
@@ -152,20 +152,24 @@ def snapshot(
         if seen and seen["etag"] == obj.etag and windows == previous["windows"]:
             current[obj.key] = seen
             continue
-        result = normalise_focus_frame(obj.frame(), Source.AWS_FOCUS, "AWS")
-        rejected.extend(result.rejected)
-        if seen and seen["hashes"] and not result.items and not result.rejected:
+        frame = obj.frame()
+        if seen and seen["hashes"] and frame.is_empty():
             raise ValueError("Refusing to erase charges on an empty object")
-        selected = [
-            item
-            for item in result.items
-            if any(a <= item.charge_period_start < b for a, b in ranges)
-        ]
+        result = normalise_focus_frame(frame, Source.AWS_FOCUS, "AWS", windows=ranges)
+        rejected.extend(result.rejected)
+        selected = result.items
         current[obj.key] = {"etag": obj.etag, "hashes": [item.row_hash for item in selected]}
         items.extend(selected)
     if old and not current:
         raise ValueError("Refusing to replace an export with an empty listing")
     stale = {h for obj in old.values() for h in obj["hashes"]}
+    hashes: set[str] = set()
     for obj in current.values():
+        for digest in obj["hashes"]:
+            if digest in hashes:
+                raise SnapshotError(
+                    "Ambiguous duplicate billing rows: check export parts and source IDs"
+                )
+            hashes.add(digest)
         stale.difference_update(obj["hashes"])
     return items, stale, {"uri": uri, "windows": windows, "objects": current}

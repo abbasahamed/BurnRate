@@ -158,7 +158,9 @@ def test_bigquery_dry_run_then_bounded_read(kind, category, capsys):
     query.result.return_value = [{"payload": json.dumps(row)}]
     client.query.side_effect = [SimpleNamespace(total_bytes_processed=321), query]
     end = START + timedelta(days=1)
-    df = read_gcp_billing("proj", "dataset", "table", START, until=end, client=client)
+    df = read_gcp_billing(
+        "proj", "dataset", "table", START, until=end, client=client, maximum_bytes_billed=500
+    )
     item = normalise_focus_frame(df, Source.GCP_BILLING, "Google Cloud").items[0]
     assert item.resource_id == "gce://proj/z/node" and item.tags == {"ml-team": "risk"}
     assert item.billed_cost == Decimal("1.000001") and item.effective_cost == Decimal("0.800000")
@@ -170,6 +172,8 @@ def test_bigquery_dry_run_then_bounded_read(kind, category, capsys):
         assert "usage_start_time >= @since AND usage_start_time < @until" in call.args[0]
         config = call.kwargs["job_config"]
         assert config.dry_run is dry
+        if not dry:
+            assert config.maximum_bytes_billed == 500
         assert [p.value for p in config.query_parameters] == [START, end]
 
 
@@ -189,7 +193,14 @@ def test_standard_explicit_non_gke(capsys):
     query.result.return_value = []
     client.query.side_effect = [SimpleNamespace(total_bytes_processed=0), query]
     assert read_gcp_billing(
-        "p", "d", "t", START, until=START + timedelta(hours=1), client=client, track_gke=False
+        "p",
+        "d",
+        "t",
+        START,
+        until=START + timedelta(hours=1),
+        client=client,
+        track_gke=False,
+        maximum_bytes_billed=500,
     ).is_empty()
     client.get_table.assert_not_called()
     assert "estimated bytes" in capsys.readouterr().out
@@ -200,7 +211,14 @@ def test_dry_run_failure_cannot_start_read():
     client.query.side_effect = RuntimeError("dry run failed")
     with pytest.raises(RuntimeError, match="dry run failed"):
         read_gcp_billing(
-            "p", "d", "t", START, until=START + timedelta(hours=1), client=client, track_gke=False
+            "p",
+            "d",
+            "t",
+            START,
+            until=START + timedelta(hours=1),
+            client=client,
+            track_gke=False,
+            maximum_bytes_billed=500,
         )
     assert client.query.call_count == 1
 
@@ -210,3 +228,53 @@ def test_utc_order_and_tag_permutations():
     b = norm(pl.DataFrame([{**ROW, "Tags": {"a": "one", "b": "two"}}])).items[0]
     assert a.row_hash == b.row_hash
     assert a.charge_period_start.tzinfo is UTC
+
+
+@pytest.mark.parametrize("category", ["refund", "discount", "fee", "regular", "rounding_error"])
+def test_canonical_category(category):
+    assert norm(pl.DataFrame([{**ROW, "ChargeCategory": category}])).rejected
+
+
+def test_currency_and_zone():
+    row = {**ROW, "ResourceId": "i-abc", "BillingCurrency": "usd"}
+    assert "AvailabilityZone" in norm(pl.DataFrame([row])).rejected[0].reason
+    item = norm(pl.DataFrame([{**row, "AvailabilityZone": "us-east-1a"}])).items[0]
+    assert item.resource_id == "aws:///us-east-1a/i-abc" and item.billing_currency == "USD"
+
+
+def test_budget():
+    client = Mock()
+    client.query.return_value.total_bytes_processed = 1025
+    with pytest.raises(ValueError, match="maximum_bytes_billed"):
+        read_gcp_billing(
+            "p",
+            "d",
+            "t",
+            START,
+            until=START + timedelta(days=1),
+            client=client,
+            track_gke=False,
+            maximum_bytes_billed=1024,
+        )
+    assert client.query.call_count == 1
+
+
+def test_no_cap_no_execution():
+    client = Mock()
+    client.query.return_value.total_bytes_processed = 1
+    with pytest.raises(ValueError, match="maximum_bytes_billed"):
+        read_gcp_billing(
+            "p", "d", "t", START, until=START + timedelta(days=1), client=client, track_gke=False
+        )
+    assert client.query.call_count == 1
+
+
+@pytest.mark.parametrize("resource", ["", "i-unknown", "arn:aws:ec2:us-east-1:001:instance/i-abc"])
+def test_unresolved_compute(resource):
+    row = {
+        **ROW,
+        "ResourceId": resource,
+        "ServiceName": "Amazon Elastic Compute Cloud",
+        "ServiceCategory": "Compute",
+    }
+    assert norm(pl.DataFrame([row])).rejected
