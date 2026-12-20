@@ -1,0 +1,13 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: mlcost
+nodes:
+  - role: control-plane
+  - role: worker
+    labels:
+      node.kubernetes.io/instance-type: m5.xlarge
+      kind.mlcost/pool: train
+  - role: worker
+    labels:
+      node.kubernetes.io/instance-type: m5.xlarge
+      kind.mlcost/pool: serve

@@ -1,0 +1,42 @@
+kubeEtcd: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeProxy: {enabled: false}
+prometheus:
+  prometheusSpec:
+    retention: 7d
+    retentionSize: 10737418240B
+    scrapeInterval: 30s
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+    serviceMonitorSelector:
+      matchLabels:
+        release: kube-prometheus-stack
+    serviceMonitorNamespaceSelector: {}
+kube-state-metrics:
+  metricLabelsAllowlist:
+    - pods=[ml-model,ml-experiment,ml-team,ml-stage,ml-run-id,ml-env]
+grafana:
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+  additionalDataSources:
+    # Provision a read-only role before enabling database access.
+    - name: mlcost-pg
+      uid: mlcost-pg
+      type: postgres
+      access: proxy
+      url: postgres.mlcost.svc:5432
+      jsonData:
+        database: mlcost
+        sslmode: disable
+        postgresVersion: 1700
