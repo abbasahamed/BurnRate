@@ -1,4 +1,4 @@
-"""PostgreSQL access: connections, the migration runner, and (later) upsert helpers.
+"""PostgreSQL access: connections, the migration runner, and upsert helpers.
 
 The migration runner applies ``contracts/schema.sql`` (the single source of truth for the
 database) idempotently:
@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any, Final
 
 import psycopg
+from psycopg import sql
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from mlcost import __version__
@@ -150,6 +152,11 @@ def migrate_url(database_url: str) -> MigrationResult:
         return migrate(conn)
 
 
+def _adapt(value: object) -> object:
+    """JSON-shaped values (dict, list) are stored as JSONB; everything else is passed through."""
+    return Jsonb(value) if isinstance(value, dict | list) else value
+
+
 def upsert_rows(
     conn: psycopg.Connection[Any],
     table: str,
@@ -160,7 +167,43 @@ def upsert_rows(
 ) -> int:
     """Insert ``rows`` into ``table``, updating (or skipping) on conflict. Returns rows written.
 
-    Task 2.1 (Claude Code) implements this for the collectors. Table and column names must
-    be composed with ``psycopg.sql.Identifier``, never string formatting.
+    Runs in the caller's transaction and never commits. Table and column names are composed with
+    ``psycopg.sql.Identifier``; values are bound parameters (``dict`` and ``list`` become JSONB).
+    Every row must have the same columns, and ``conflict_columns`` must be among them. With
+    ``update=True`` every non-key column is overwritten from the new row; with ``update=False``
+    existing rows are left alone (``DO NOTHING``) and only genuinely new rows are counted.
+    Rows are applied in order, so a later row with the same key wins.
     """
-    raise NotImplementedError("Task 2.1: generic idempotent upsert helper")
+    if not rows:
+        return 0
+    columns = list(rows[0])
+    if not columns:
+        raise ValueError("rows must have at least one column")
+    if not conflict_columns or not set(conflict_columns) <= set(columns):
+        raise ValueError("conflict_columns must be a non-empty subset of the row columns")
+    for row in rows:
+        if list(row) != columns:
+            raise ValueError("every row must have the same columns in the same order")
+    updated = [c for c in columns if c not in conflict_columns]
+    action: sql.Composable
+    if update and updated:
+        assignments = sql.SQL(", ").join(
+            sql.SQL("{c} = EXCLUDED.{c}").format(c=sql.Identifier(c)) for c in updated
+        )
+        action = sql.SQL("DO UPDATE SET {}").format(assignments)
+    else:
+        action = sql.SQL("DO NOTHING")
+    statement = sql.SQL(
+        "INSERT INTO {table} ({cols}) VALUES ({marks}) ON CONFLICT ({keys}) {action}"
+    )
+    query = statement.format(
+        table=sql.Identifier(table),
+        cols=sql.SQL(", ").join(sql.Identifier(c) for c in columns),
+        marks=sql.SQL(", ").join(sql.Placeholder() for _ in columns),
+        keys=sql.SQL(", ").join(sql.Identifier(c) for c in conflict_columns),
+        action=action,
+    )
+    with conn.cursor() as cur:
+        cur.executemany(query, [[_adapt(row[c]) for c in columns] for row in rows])
+        # executemany leaves rowcount as the sum over every statement; -1 means unknown
+        return max(cur.rowcount, 0)

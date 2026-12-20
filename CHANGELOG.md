@@ -23,6 +23,12 @@ Every change to `contracts/` or `src/mlcost/models.py` needs an entry under **Co
   unlabelled sandbox Job, MLflow in `deploy/platform/mlflow.yaml`, `workloads/generate.py` and
   `make/workloads.mk` (`images`, `seed`, `traffic`).
 
+- OpenCost collector (task 2.1, Claude Code): `collectors/opencost.py` (UTC-day `/allocation`
+  client with bounded retries, Decimal parsing, canonical label keys, node-aware idle rows,
+  provisional partial days, replace-per-day writes), shared `collectors/base.py` (watermarks,
+  `CollectorError`, `utc_days`) and `db.upsert_rows`; real OpenCost fixtures under
+  `tests/fixtures/opencost/`.
+
 ### Fixed
 
 - Kyverno label policies (task 1.3 maintenance): a workload whose Pod template has no
