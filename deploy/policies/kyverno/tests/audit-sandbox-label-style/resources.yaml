@@ -1,0 +1,190 @@
+# Generated test fixtures for audit-sandbox-label-style (task 1.3).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-unlabelled
+  namespace: ml-sandbox
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-valid-labels
+  namespace: ml-sandbox
+  labels:
+    ml-model: churn-predictor
+    ml-team: growth
+    ml-stage: train
+    ml-experiment: churn-xgb-v3
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-unrelated-cloud-style-key
+  namespace: ml-sandbox
+  labels:
+    App_Name: Web_Frontend
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-key-upper-snake
+  namespace: ml-sandbox
+  labels:
+    ML_MODEL: churn-predictor
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-key-snake
+  namespace: ml-sandbox
+  labels:
+    ml_team: growth
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-key-title-case
+  namespace: ml-sandbox
+  labels:
+    Ml-Stage: train
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-key-upper-hyphen
+  namespace: ml-sandbox
+  labels:
+    ML-EXPERIMENT: churn-xgb-v3
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-value-uppercase
+  namespace: ml-sandbox
+  labels:
+    ml-model: Churn-Predictor
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-value-underscore
+  namespace: ml-sandbox
+  labels:
+    ml-team: growth_team
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sandbox-stage-cloud-style
+  namespace: ml-sandbox
+  labels:
+    ml-stage: Data_Prep
+spec:
+  containers:
+  - name: main
+    image: busybox:1.37
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: job-sandbox-unlabelled
+  namespace: ml-sandbox
+spec:
+  template:
+    metadata:
+      labels: null
+    spec:
+      containers:
+      - name: main
+        image: busybox:1.37
+      restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: job-sandbox-key-snake
+  namespace: ml-sandbox
+spec:
+  template:
+    metadata:
+      labels:
+        ml_model: churn-predictor
+    spec:
+      containers:
+      - name: main
+        image: busybox:1.37
+      restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cronjob-sandbox-value-uppercase
+  namespace: ml-sandbox
+spec:
+  schedule: 0 2 * * *
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            ml-model: Churn
+        spec:
+          containers:
+          - name: main
+            image: busybox:1.37
+          restartPolicy: Never
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deployment-sandbox-unlabelled
+  namespace: ml-sandbox
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: deployment-sandbox-unlabelled
+  template:
+    metadata:
+      labels:
+        app: deployment-sandbox-unlabelled
+    spec:
+      containers:
+      - name: main
+        image: busybox:1.37

@@ -1,0 +1,110 @@
+# BurnRate sandbox label hygiene (task 1.3). Audit only: these policies never block anything.
+#
+# ml-sandbox is the deliberate "dirty" namespace: unlabelled workloads there are admitted and
+# appear as __unallocated__ cost in the demo, so a missing label is NOT reported here. These
+# policies report the mistakes people bring over from cloud consoles instead:
+#   - audit-sandbox-label-keys: a key that looks like a BurnRate key but is spelled
+#     cloud-style (ML_MODEL, ml_team, Ml-Stage). BurnRate reads only the exact lowercase
+#     hyphenated keys, so the label is silently lost;
+#   - audit-sandbox-label-values: a BurnRate key whose value breaks contracts/labels.md
+#     (uppercase, underscores, unknown stage or env). An invalid ml-model counts as missing
+#     (reason invalid_label).
+# Findings appear as PolicyReport results: kubectl get policyreports -n ml-sandbox
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: audit-sandbox-label-keys
+  annotations:
+    policies.kyverno.io/title: Audit cloud-style BurnRate label keys in ml-sandbox
+    policies.kyverno.io/category: Cost attribution
+    policies.kyverno.io/description: >-
+      Reports label keys in ml-sandbox that spell a BurnRate key with uppercase letters or underscores.
+spec:
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [ml-sandbox]
+  matchConditions:
+    # Re-check an UPDATE only when it changes labels, so controllers can still finish
+    # (for example remove Job finalizers) on Pods admitted before this policy existed.
+    - name: create-or-label-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, jobs, cronjobs]
+  variables:
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+  validations:
+    - expression: >-
+        variables.labels.all(k,
+          !(k.lowerAscii().replace('_', '-') in ['ml-model', 'ml-experiment', 'ml-team', 'ml-stage', 'ml-run-id', 'ml-env']) ||
+          k.lowerAscii().replace('_', '-') == k)
+      message: >-
+        a label key looks like a BurnRate key but is spelled cloud-style (uppercase or
+        underscores); BurnRate ignores it. Use the exact keys ml-model, ml-experiment, ml-team,
+        ml-stage, ml-run-id, ml-env. See https://github.com/abbasahamed/BurnRate/blob/main/docs/labels.md
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: audit-sandbox-label-values
+  annotations:
+    policies.kyverno.io/title: Audit invalid BurnRate label values in ml-sandbox
+    policies.kyverno.io/category: Cost attribution
+    policies.kyverno.io/description: >-
+      Reports BurnRate label values in ml-sandbox that break contracts/labels.md. Unlabelled workloads pass.
+spec:
+  validationActions: [Audit]
+  evaluation:
+    background:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [ml-sandbox]
+  matchConditions:
+    # Re-check an UPDATE only when it changes labels, so controllers can still finish
+    # (for example remove Job finalizers) on Pods admitted before this policy existed.
+    - name: create-or-label-change
+      expression: >-
+        request.operation == 'CREATE' ||
+        oldObject.metadata.?labels.orValue({}) != object.metadata.?labels.orValue({})
+  autogen:
+    podControllers:
+      controllers: [deployments, statefulsets, jobs, cronjobs]
+  variables:
+    - name: labels
+      expression: object.metadata.?labels.orValue({})
+  validations:
+    - expression: >-
+        ['ml-model', 'ml-experiment', 'ml-team'].all(k,
+          !(k in variables.labels) || variables.labels[k].matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'))
+        && (!('ml-stage' in variables.labels) ||
+          variables.labels['ml-stage'] in ['train', 'serve', 'eval', 'data-prep', 'notebook'])
+        && (!('ml-env' in variables.labels) ||
+          variables.labels['ml-env'] in ['dev', 'staging', 'prod'])
+      message: >-
+        a BurnRate label value breaks contracts/labels.md (uppercase, underscores, or an unknown
+        stage or env); an invalid ml-model counts as missing. See https://github.com/abbasahamed/BurnRate/blob/main/docs/labels.md

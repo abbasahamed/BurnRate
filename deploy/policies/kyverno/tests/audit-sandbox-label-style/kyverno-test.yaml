@@ -1,0 +1,89 @@
+# kyverno test: Audit-only cloud-style label mistakes in ml-sandbox. Unlabelled workloads pass
+# (they are the deliberate unallocated-cost demo); the policy never blocks anything.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: audit-sandbox-label-style
+policies:
+- ../../audit-sandbox-label-style.yaml
+resources:
+- resources.yaml
+variables: values.yaml
+results:
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - sandbox-stage-cloud-style
+  - sandbox-unlabelled
+  - sandbox-unrelated-cloud-style-key
+  - sandbox-valid-labels
+  - sandbox-value-underscore
+  - sandbox-value-uppercase
+  result: pass
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - sandbox-key-snake
+  - sandbox-key-title-case
+  - sandbox-key-upper-hyphen
+  - sandbox-key-upper-snake
+  result: fail
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - sandbox-key-snake
+  - sandbox-key-title-case
+  - sandbox-key-upper-hyphen
+  - sandbox-key-upper-snake
+  - sandbox-unlabelled
+  - sandbox-unrelated-cloud-style-key
+  - sandbox-valid-labels
+  result: pass
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: Pod
+  resources:
+  - sandbox-stage-cloud-style
+  - sandbox-value-underscore
+  - sandbox-value-uppercase
+  result: fail
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-sandbox-unlabelled
+  result: pass
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-sandbox-key-snake
+  result: fail
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: Job
+  resources:
+  - job-sandbox-key-snake
+  - job-sandbox-unlabelled
+  result: pass
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: CronJob
+  resources:
+  - cronjob-sandbox-value-uppercase
+  result: fail
+- policy: audit-sandbox-label-keys
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - deployment-sandbox-unlabelled
+  result: pass
+- policy: audit-sandbox-label-values
+  isValidatingPolicy: true
+  kind: Deployment
+  resources:
+  - deployment-sandbox-unlabelled
+  result: pass
