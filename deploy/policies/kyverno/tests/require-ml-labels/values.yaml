@@ -1,0 +1,14 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+metadata:
+  name: namespaces
+# Namespace labels the policies select on (set automatically by Kubernetes).
+namespaceSelector:
+  - name: ml-train
+    labels: {kubernetes.io/metadata.name: ml-train}
+  - name: ml-serve
+    labels: {kubernetes.io/metadata.name: ml-serve}
+  - name: ml-sandbox
+    labels: {kubernetes.io/metadata.name: ml-sandbox}
+  - name: default
+    labels: {kubernetes.io/metadata.name: default}
