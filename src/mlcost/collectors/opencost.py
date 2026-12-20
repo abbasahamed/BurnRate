@@ -26,8 +26,12 @@ and maps every allocation to :class:`~mlcost.models.K8sAllocation`. What the liv
   that instant; otherwise rows are stored with ``provisional = TRUE``, the day is in
   ``CollectResult.provisional_days``, the cursor says so, and ``last_success_at`` is the
   snapshot's cutoff, never later than the fetch and never past the day. All four come from
-  the same two values, so the clock crossing midnight during a run cannot finalise a day, and a
-  resuming runner re-reads the day until a later fetch settles it.
+  the same two values, so the clock crossing midnight during a run cannot finalise a day.
+* **Resume point.** The source watermark is the earliest unsettled instant over all clusters
+  (decision C11): every requested day is registered pending before it is fetched, a settled
+  commit removes it, and a provisional or empty-provisional commit keeps it. Another day
+  committing first, a crash or a clock crossing the boundary cannot move the watermark past an
+  unfinished day, so a runner resuming at the watermark always settles it.
 * **Windows.** An allocation's ``window`` is the enclosing query window and must be exactly the
   requested UTC day (also while the day is in progress); the pod's own ``start``/``end`` is its
   lifetime and only has to lie inside it. A contradictory window fails before any write.
