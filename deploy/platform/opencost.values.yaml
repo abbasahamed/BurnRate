@@ -1,0 +1,25 @@
+opencost:
+  # opencost.mcp.enabled is opt-in on this local platform.
+  mcp:
+    enabled: false
+  exporter:
+    defaultClusterId: kind-mlcost
+  prometheus:
+    internal:
+      enabled: true
+      serviceName: kube-prometheus-stack-prometheus
+      namespaceName: monitoring
+      port: 9090
+  metrics:
+    serviceMonitor:
+      enabled: true
+      additionalLabels:
+        release: kube-prometheus-stack
+  customPricing:
+    enabled: true
+    provider: custom
+    costModel:
+      CPU: "0.031611"
+      RAM: "0.004237"
+      GPU: "0.95"
+      storage: "0.00005479"
