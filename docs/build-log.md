@@ -14,6 +14,7 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 | [PR #3](https://github.com/abbasahamed/BurnRate/pull/3) | Codex | 1.1 | 5 |
 | [PR #6](https://github.com/abbasahamed/BurnRate/pull/6) | Claude Code | 1.3 (maintenance) | 0 |
 | [PR #5](https://github.com/abbasahamed/BurnRate/pull/5) | Claude Code | 1.2 | 5 |
+| [PR #10](https://github.com/abbasahamed/BurnRate/pull/10) | Codex | 2.3 | 3 |
 
 ## Running totals (merged PRs only)
 
@@ -21,8 +22,8 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 | --- | --- | --- |
 | Claude Code | 40 | 11 |
 | Antigravity | 30 | 0 |
-| Codex | 30 | 5 |
-| **Total** | 100 | 16 |
+| Codex | 30 | 8 |
+| **Total** | 100 | 19 |
 
 ## Notes
 
