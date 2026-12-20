@@ -109,3 +109,19 @@ These interpret, and do not change, `contracts/labels.md`.
 | K3 | Is `ml-env` checked | Yes, only when set: `dev`, `staging` or `prod`, as the contract's value rules say. `ml-run-id` is not checked. `ml-experiment` follows the value pattern whenever it is set, and is required for `train` and `eval`. |
 | K4 | UPDATE requests | Re-checked only when they change labels, so controllers can finish Pods that existed before the policy (for example removing Job finalizers). |
 | K5 | What ml-sandbox reports | Missing labels are not reported, because unlabelled sandbox workloads are the deliberate unallocated-cost demo. The Audit policies report BurnRate keys spelled cloud-style (`ML_MODEL`, `ml_team`, `Ml-Stage`) and BurnRate values that break the contract. |
+
+## Task 2.1: OpenCost collector
+
+These interpret, and do not change, the contract. Evidence: `tests/fixtures/opencost/` (real
+OpenCost 1.122.0 responses from `kind-mlcost`).
+
+| # | Question | Decision |
+| --- | --- | --- |
+| C1 | Idle row identity | `pod = namespace = "__idle__"`, `node = properties.node` or `""`. OpenCost 1.122 returns **one** cluster-level idle row and ignores `idleByNode=true`, so on kind there is one idle row per day with `node = ''`. The collector keeps one row per node if a later OpenCost supplies them. Reconciliation (3.1) must not assume per-node idle exists. |
+| C2 | Node `provider_id` form | OpenCost reports `kind://docker/<cluster>/<node>`; `contracts/focus_columns.md` and the synthetic generator use `kind://<node>`. The collector normalises to `kind://<node>`. AWS and GCP ids are stored as reported. |
+| C3 | Query shape | `aggregate=namespace,pod&accumulate=true`, not `aggregate=pod`: the latter names rows by pod only, so two same-named pods in different namespaces would merge. The configured `cluster` is the identity; OpenCost's own `properties.cluster` is ignored. |
+| C4 | Re-collecting a day | Replaces that (day, cluster) in one transaction (rows missing from the new response are deleted), because `node` is part of the key and a pod seen under a new node would otherwise be counted twice. An **empty** response deletes nothing. |
+| C5 | Watermark | `ingest_watermarks.last_success_at` = the instant ingested up to, never past the day just committed, never moved backwards; the cursor holds `cluster`, `through_day`, `provisional`, `empty_days`. Rows and watermark commit together per UTC day. |
+| C6 | Provisional | A day is provisional while its UTC end is in the future at fetch time. Runners should re-collect from the watermark's day (idempotent), which finalises it. |
+| C7 | Label keys | The six contract keys are mapped back from `ml_x` / `label_ml_x` (exact hyphenated key wins a collision). Other keys are stored as OpenCost sent them. |
+
