@@ -27,11 +27,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import yaml
 
@@ -39,8 +39,11 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKLOADS = ROOT / "workloads"
 MANIFESTS = WORKLOADS / "manifests"
 MLFLOW_MANIFEST = ROOT / "deploy" / "platform" / "mlflow.yaml"
-# OpenCost on kind-mlcost samples Prometheus every 300 s (PROMETHEUS_QUERY_RESOLUTION_SECONDS).
-# A training pod shorter than one sample is never costed, so experiments run 6 to 15 minutes.
+# OpenCost on kind-mlcost queries Prometheus at a 300 s resolution
+# (PROMETHEUS_QUERY_RESOLUTION_SECONDS). A Pod's cost is then counted in whole 5-minute
+# samples: a short Pod may be missed or rounded up to a full sample, depending on how it lines
+# up with the sample points. Experiments run 6 to 15 minutes so each spans several samples;
+# that improves visibility but does not make per-Pod costs exact.
 OPENCOST_RESOLUTION_S = 300
 MIN_DURATION_S = 360
 MAX_DURATION_S = 900
@@ -107,17 +110,49 @@ def port_forward(context: str, namespace: str, service: str, port: int) -> Itera
         stderr=subprocess.PIPE,
     )
     try:
-        for _ in range(50):
-            with socket.socket() as sock:
-                if sock.connect_ex(("127.0.0.1", local)) == 0:
-                    break
-            if process.poll() is not None:
-                raise SystemExit(f"port-forward to {service} failed")
-            time.sleep(0.2)
+        wait_for_port(local, process, service)
         yield f"http://127.0.0.1:{local}"
     finally:
         process.terminate()
         process.wait(timeout=10)
+
+
+class _Process(Protocol):
+    """The part of subprocess.Popen that wait_for_port needs."""
+
+    def poll(self) -> int | None: ...
+
+
+def wait_for_port(port: int, process: _Process, service: str, attempts: int = 50) -> None:
+    """Return once 127.0.0.1:port accepts connections; raise if it never does."""
+    for _ in range(attempts):
+        with socket.socket() as sock:
+            if sock.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        if process.poll() is not None:
+            raise SystemExit(f"port-forward to {service} failed")
+        time.sleep(0.2)
+    raise SystemExit(f"port-forward to {service} not ready after {attempts * 0.2:.0f}s")
+
+
+def positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} must be at least 1")
+    return value
+
+
+def positive_rps(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"rps must be positive and finite, not {text!r}")
+    return value
 
 
 def http_json(url: str, payload: dict[str, Any] | None = None, timeout: float = 10) -> Any:
@@ -231,10 +266,77 @@ class MlflowRuns:
         }
         return str(http_json(f"{self.api}/runs/create", body)["run"]["info"]["run_id"])
 
+    def fail(self, run_id: str) -> None:
+        """End a run whose Job never started, so it does not stay RUNNING forever."""
+        body = {"run_id": run_id, "status": "FAILED", "end_time": int(time.time() * 1000)}
+        http_json(f"{self.api}/runs/update", body)
+
+
+def count_unfinished(jobs: list[dict[str, Any]]) -> int:
+    """Jobs without a terminal condition: running, pending, or accepted moments ago.
+
+    status.active is filled in asynchronously, so a Job created a second ago is not active yet;
+    counting it anyway keeps --max-parallel a real cap.
+    """
+    terminal = {"Complete", "Failed"}
+    return sum(
+        1
+        for job in jobs
+        if not any(
+            c.get("type") in terminal and c.get("status") == "True"
+            for c in job.get("status", {}).get("conditions", [])
+        )
+        and not job.get("spec", {}).get("suspend")
+    )
+
 
 def active_training_jobs(context: str) -> int:
     jobs = json.loads(kubectl(context, "-n", "ml-train", "get", "jobs", "-o", "json"))["items"]
-    return sum(1 for job in jobs if job.get("status", {}).get("active"))
+    return count_unfinished(jobs)
+
+
+def _kubectl_result(
+    context: str, *args: str, stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        kubectl_cmd(context, *args), input=stdin, capture_output=True, text=True, check=False
+    )
+
+
+class _Runs(Protocol):
+    def fail(self, run_id: str) -> None: ...
+
+
+def submit_job(
+    context: str,
+    job: dict[str, Any],
+    run_id: str | None,
+    runs: _Runs | None,
+    run_kubectl: Callable[..., subprocess.CompletedProcess[str]] = _kubectl_result,
+) -> None:
+    """Create the Job. If creation fails, settle the pre-created MLflow run's fate.
+
+    A failed `kubectl create` is ambiguous (the request may have landed before a timeout), so
+    the Job is looked up by name first: present means it was accepted; absent means a definite
+    rejection, and the run is ended as FAILED; if the lookup fails too, nothing is changed.
+    """
+    created = run_kubectl(context, "create", "-f", "-", stdin=json.dumps(job))
+    if created.returncode == 0:
+        return
+    meta = job["metadata"]
+    found = run_kubectl(context, "-n", meta["namespace"], "get", "job", meta["name"], "-o", "name")
+    if found.returncode == 0:
+        print(f"kubectl create reported an error, but Job {meta['name']} exists", flush=True)
+        return
+    reason = created.stderr.strip()
+    if "notfound" not in found.stderr.lower().replace(" ", ""):
+        raise SystemExit(
+            f"Job {meta['name']}: outcome unknown, MLflow run {run_id} left as is: {reason}; "
+            f"lookup: {found.stderr.strip()}"
+        )
+    if run_id and runs:
+        runs.fail(run_id)
+    raise SystemExit(f"Job {meta['name']} rejected (MLflow run {run_id} marked FAILED): {reason}")
 
 
 def seed(args: argparse.Namespace) -> None:
@@ -253,7 +355,7 @@ def seed(args: argparse.Namespace) -> None:
                 time.sleep(10)
             run_id = runs.create(planned) if runs else None
             job = render_job(planned, run_id, secrets.token_hex(2))
-            kubectl(args.context, "create", "-f", "-", stdin=json.dumps(job))
+            submit_job(args.context, job, run_id, runs)
             print(
                 json.dumps(
                     {
@@ -277,9 +379,105 @@ def traffic_rate(base_rps: float, weight: float, elapsed: float, period: float =
     return base_rps * weight * (1 + 0.5 * math.sin(2 * math.pi * elapsed / period))
 
 
+@dataclass
+class ModelTraffic:
+    """One model's traffic outcome. failure is set when the worker could not run at all."""
+
+    ok: int = 0
+    error: int = 0
+    failure: str | None = None
+
+
+# Per-request errors that count against the error budget; anything else ends the worker.
+REQUEST_ERRORS = (urllib.error.URLError, OSError, ValueError)
+
+
+def _health_features(health: Any) -> int:
+    value = health.get("n_features") if isinstance(health, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"malformed health response, need a positive n_features: {health!r}")
+    return value
+
+
+def drive_model(
+    model: str,
+    url: str,
+    rps: float,
+    duration: float,
+    result: ModelTraffic,
+    fetch: Callable[..., Any],
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> None:
+    """Send traffic to one model for `duration` seconds, counting into `result`."""
+    try:
+        n_features = _health_features(fetch(f"{url}/healthz"))
+    except Exception as error:  # the run fails; the reason is kept for the summary
+        result.failure = f"health check failed: {type(error).__name__}: {error}"
+        return
+    rng = random.Random(model)
+    start = clock()
+    try:
+        while (elapsed := clock() - start) < duration:
+            batch = [[rng.gauss(0, 1) for _ in range(n_features)] for _ in range(rng.randint(1, 8))]
+            try:
+                fetch(f"{url}/predict", {"instances": batch}, timeout=5)
+                result.ok += 1
+            except REQUEST_ERRORS:
+                result.error += 1
+            sleep(rng.expovariate(traffic_rate(rps, TRAFFIC_WEIGHT[model], elapsed)))
+    except Exception as error:  # an unexpected bug must not vanish with its thread
+        result.failure = f"worker stopped: {type(error).__name__}: {error}"
+
+
+def run_traffic(
+    urls: dict[str, str],
+    rps: float,
+    duration: float,
+    fetch: Callable[..., Any] | None = None,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> dict[str, ModelTraffic]:
+    """Drive every model in its own thread; every worker's outcome comes back to the caller."""
+    if not math.isfinite(rps) or rps <= 0:
+        raise ValueError(f"rps must be positive and finite, not {rps!r}")
+    results = {model: ModelTraffic() for model in urls}
+    threads = [
+        threading.Thread(
+            target=drive_model,
+            args=(model, url, rps, duration, results[model]),
+            kwargs={
+                "fetch": fetch or http_json,
+                "clock": clock or time.monotonic,
+                "sleep": sleep or time.sleep,
+            },
+            name=f"traffic-{model}",
+        )
+        for model, url in urls.items()
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
+
+
+def traffic_problems(results: dict[str, ModelTraffic], max_error_rate: float = 0.01) -> list[str]:
+    """Every reason the run failed. A model counts only if it really served requests."""
+    problems = []
+    for model, result in results.items():
+        total = result.ok + result.error
+        if result.failure:
+            problems.append(f"{model}: {result.failure}")
+        elif total == 0:
+            problems.append(f"{model}: no requests were sent")
+        elif result.ok == 0 or result.error > max_error_rate * total:
+            problems.append(f"{model}: {result.error} errors in {total} requests")
+    return problems
+
+
 def traffic(args: argparse.Namespace) -> None:
     duration = parse_duration(args.duration)
-    stats = {model: {"ok": 0, "error": 0} for model in TEAMS}
     with ExitStack() as stack:
         urls = {
             model: stack.enter_context(
@@ -287,33 +485,15 @@ def traffic(args: argparse.Namespace) -> None:
             )
             for model in TEAMS
         }
-
-        def drive(model: str, url: str) -> None:
-            n_features = int(http_json(f"{url}/healthz")["n_features"])
-            rng = random.Random(model)
-            start = time.monotonic()
-            while (elapsed := time.monotonic() - start) < duration:
-                batch = [
-                    [rng.gauss(0, 1) for _ in range(n_features)] for _ in range(rng.randint(1, 8))
-                ]
-                try:
-                    http_json(f"{url}/predict", {"instances": batch}, timeout=5)
-                    stats[model]["ok"] += 1
-                except (urllib.error.URLError, TimeoutError, ConnectionError):
-                    stats[model]["error"] += 1
-                rate = traffic_rate(args.rps, TRAFFIC_WEIGHT[model], elapsed)
-                time.sleep(rng.expovariate(rate))
-
-        threads = [threading.Thread(target=drive, args=item, daemon=True) for item in urls.items()]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        results = run_traffic(urls, args.rps, duration)
+    stats = {
+        model: {"ok": r.ok, "error": r.error, **({"failure": r.failure} if r.failure else {})}
+        for model, r in results.items()
+    }
     print(json.dumps({"duration_s": duration, "requests": stats}), flush=True)
-    total = sum(s["ok"] + s["error"] for s in stats.values())
-    errors = sum(s["error"] for s in stats.values())
-    if total == 0 or errors > 0.01 * total:
-        raise SystemExit(f"traffic failed: {errors} errors in {total} requests")
+    problems = traffic_problems(results)
+    if problems:
+        raise SystemExit("traffic failed: " + "; ".join(problems))
 
 
 # ---------------------------------------------------------------------------- images, deploy
@@ -402,7 +582,7 @@ def main(argv: list[str] | None = None) -> None:
         p.set_defaults(func=func)
         if name == "seed":
             p.add_argument("--over", default="2h", help="spread launches over this long")
-            p.add_argument("--max-parallel", type=int, default=2)
+            p.add_argument("--max-parallel", type=positive_int, default=2)
             p.add_argument(
                 "--no-run-ids",
                 dest="run_ids",
@@ -411,7 +591,9 @@ def main(argv: list[str] | None = None) -> None:
             )
     p = sub.add_parser("traffic", help="send controlled inference traffic")
     p.add_argument("--duration", default="30m")
-    p.add_argument("--rps", type=float, default=2.0, help="base requests per second per model")
+    p.add_argument(
+        "--rps", type=positive_rps, default=2.0, help="base requests per second per model"
+    )
     p.set_defaults(func=traffic)
 
     args = parser.parse_args(argv)

@@ -128,8 +128,8 @@ def test_plan_is_deterministic_and_covers_every_model() -> None:
 
 
 def test_training_jobs_last_long_enough_for_opencost() -> None:
-    # OpenCost samples Prometheus every PROMETHEUS_QUERY_RESOLUTION_SECONDS (300 on kind-mlcost);
-    # a pod that lives less than one sample is never costed, so it would vanish from BurnRate.
+    # OpenCost queries Prometheus at PROMETHEUS_QUERY_RESOLUTION_SECONDS (300 on kind-mlcost), so
+    # a Pod shorter than one sample may be missed or rounded up; span several samples instead.
     resolution = generate.OPENCOST_RESOLUTION_S
     assert resolution <= generate.MIN_DURATION_S
     job = next(d for d in workload_docs() if d["metadata"]["name"] == "train-churn-predictor-rf")

@@ -1,7 +1,7 @@
 # Sample ML workload targets (task 1.2, Claude Code).
 #
-# Works standalone (make -f make/workloads.mk seed) or included from the root Makefile
-# (include make/workloads.mk); the root Makefile include is added by its integrator (Codex).
+# Included by the root Makefile (make images, make seed, make traffic); also works standalone
+# (make -f make/workloads.mk seed).
 # Every kubectl call uses KUBE_CONTEXT explicitly; nothing creates or deletes the cluster.
 
 UV ?= uv

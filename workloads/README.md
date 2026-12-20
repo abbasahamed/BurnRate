@@ -20,11 +20,11 @@ policies in `deploy/policies/kyverno/`. Training runs are logged to MLflow with 
 | Path | What |
 | --- | --- |
 | `mlwork/` | Shared model code: deterministic synthetic datasets per model, and the estimators (logreg, rf, gbm) |
-| `images/trainer/` | Python 3.12 + scikit-learn trainer. `--duration` controls CPU time; it logs params, `val_auc` and tags to MLflow |
+| `images/trainer/` | Python 3.12 + scikit-learn trainer. `--duration` sets the wall-clock training time (it keeps refitting, so a CPU stays busy); it logs params, `val_auc` and tags to MLflow |
 | `images/inference/` | FastAPI server with `/predict`, `/healthz` and `/metrics` (`inference_requests_total{model}`) |
 | `manifests/` | Training Job template, experiment CronJob, inference Deployments, Services and ServiceMonitor, the sandbox Job |
 | `generate.py` | Builds images, loads them into kind, deploys, launches experiments, sends traffic |
-| `tests/` | Trainer and inference tests (run with `make -f make/workloads.mk workloads-test`) |
+| `tests/` | Trainer and inference tests (run with `make workloads-test`) |
 
 MLflow itself is in `deploy/platform/mlflow.yaml`: a SQLite backend and artifacts on one PVC,
 served at `http://mlflow.mlflow.svc:5000`.
@@ -32,14 +32,14 @@ served at `http://mlflow.mlflow.svc:5000`.
 ## Run it
 
 ```bash
-make -f make/workloads.mk images            # build both images, kind load into mlcost
-make -f make/workloads.mk seed              # deploy, then 12 experiments over 2 hours
-make -f make/workloads.mk traffic           # 30 minutes of varying inference traffic
+make images            # build both images, kind load into mlcost
+make seed              # deploy, then 12 experiments over 2 hours
+make traffic           # 30 minutes of varying inference traffic
 ```
 
 Each target can be tuned, for example `EXPERIMENTS=6 OVER=30m MAX_PARALLEL=1`, or
 `TRAFFIC_DURATION=10m TRAFFIC_RPS=1`. `uv run python workloads/generate.py --help` lists every
-option. `make -f make/workloads.mk images-multiarch` checks the linux/amd64 and linux/arm64
+option. `make images-multiarch` checks the linux/amd64 and linux/arm64
 builds.
 
 ## Design notes
@@ -53,10 +53,31 @@ builds.
   `ml-run-id`.
 - **Resources:** the shared laptop cluster has about 4 usable CPUs, so `seed` runs at most
   `MAX_PARALLEL` training Jobs at once. The CronJob uses `concurrencyPolicy: Forbid`.
-- **Durations:** experiments train for 6 to 15 minutes and the CronJob for 7. OpenCost samples
-  Prometheus every 5 minutes here, so it never costs a pod that lives less than one sample.
-  In the first live run, every Job under about 130 seconds was missing from OpenCost.
-- **Security:** all pods run as non-root (UID 10001; MLflow as 1000) with a read-only root
-  filesystem, all capabilities dropped and seccomp `RuntimeDefault`.
+- **Durations:** experiments train for 6 to 15 minutes and the CronJob for 7. OpenCost here
+  queries Prometheus at a 5-minute resolution, so it counts a Pod's cost in whole 5-minute
+  samples. A short Pod can be missed entirely or rounded up to a full sample, depending on how
+  its lifetime lines up with the sample points. In the first live run, Pods of 43 to 114
+  seconds were missing, and a 133-second Pod was charged a full 5 minutes. Longer runs span
+  several samples and are reliably visible, but their costs are still approximate.
+- **Security:** all pods run as non-root (UID 10001; MLflow as 1000) with all capabilities
+  dropped, privilege escalation disabled and seccomp `RuntimeDefault`. The trainer, inference
+  and sandbox containers also have a read-only root filesystem. MLflow and its init container
+  do not: they write only to the PVC and an emptyDir `/tmp`, but the upstream image has not
+  been verified with a read-only root.
 - **Traffic** is sent from your machine through `kubectl port-forward`, so the load generator
   adds no pod cost of its own to any model.
+- **Failures are loud:** `traffic` exits nonzero if any model fails its health check, sends no
+  requests, or exceeds 1% request errors; the printed counts include each model's failure.
+  `seed` validates `--max-parallel`, counts just-created Jobs against it, and ends a
+  pre-created MLflow run as FAILED when Kubernetes definitely rejects its Job.
+
+## Known limitations (non-blocking hardening)
+
+- Pods mount the default service-account token; none of these containers needs the Kubernetes
+  API, so `automountServiceAccountToken: false` could be set.
+- MLflow is pinned by version tag (`v3.18.2`), not by digest, and runs without a read-only root
+  filesystem.
+- `inference_requests_total` counts every `/predict` request, including rejected ones, not
+  successful predictions.
+- Per-Pod costs are approximate at OpenCost's 5-minute resolution (see Durations); a shorter
+  resolution should be tested before it is adopted.
