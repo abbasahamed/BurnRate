@@ -4,7 +4,7 @@ The implementation lives in :mod:`mlcost.generators.synthetic_billing` so the in
 ``mlcost gen-billing`` command can import it. Run either form:
 
     uv run python generators/synthetic_billing.py --help
-    uv run mlcost gen-billing --help        # once task 2.3 adds the thin Typer wrapper
+    uv run mlcost gen-billing --help
 """
 
 import sys
