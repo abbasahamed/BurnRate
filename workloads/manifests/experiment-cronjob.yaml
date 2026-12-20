@@ -1,0 +1,81 @@
+# Scheduled experiment (task 1.2): every 20 minutes a new fraud-detector run in the MLflow
+# experiment fraud-detector-scheduled, cycling logreg, rf and gbm (--algo rotate).
+# concurrencyPolicy Forbid keeps at most one run at a time on the shared laptop cluster.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fraud-detector-scheduled-experiment
+  namespace: ml-train
+  labels:
+    app.kubernetes.io/part-of: burnrate-workloads
+    app.kubernetes.io/component: trainer
+spec:
+  schedule: '*/20 * * * *'
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 7200
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/part-of: burnrate-workloads
+            app.kubernetes.io/component: trainer
+            ml-model: fraud-detector
+            ml-team: risk
+            ml-stage: train
+            ml-experiment: fraud-detector-scheduled
+            ml-env: dev
+        spec:
+          restartPolicy: Never
+          nodeSelector:
+            kind.mlcost/pool: train
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: trainer
+            image: burnrate-trainer:0.1.0
+            imagePullPolicy: IfNotPresent
+            args:
+            - --model
+            - fraud-detector
+            - --experiment
+            - fraud-detector-scheduled
+            - --algo
+            - rotate
+            - --duration
+            - '90'
+            env:
+            - name: MLFLOW_TRACKING_URI
+              value: http://mlflow.mlflow.svc:5000
+            - name: MLFLOW_HTTP_REQUEST_MAX_RETRIES
+              value: '8'
+            - name: OMP_NUM_THREADS
+              value: '2'
+            resources:
+              requests:
+                cpu: 1500m
+                memory: 512Mi
+              limits:
+                cpu: 1500m
+                memory: 1Gi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          volumes:
+          - name: tmp
+            emptyDir: {}

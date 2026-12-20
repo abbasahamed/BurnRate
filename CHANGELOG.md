@@ -17,6 +17,11 @@ Every change to `contracts/` or `src/mlcost/models.py` needs an entry under **Co
   Deployments and StatefulSets; `audit-sandbox-label-style.yaml` audits cloud-style label
   mistakes in `ml-sandbox`; Kyverno CLI tests, `make/kyverno.mk` (`policy-test`) and
   `docs/labels.md`.
+- Sample ML workloads and MLflow (task 1.2, Claude Code): multi-arch scikit-learn trainer and
+  FastAPI inference images, a training Job template, an experiment CronJob, inference
+  Deployments, Services and a ServiceMonitor for three models across two teams, a deliberately
+  unlabelled sandbox Job, MLflow in `deploy/platform/mlflow.yaml`, `workloads/generate.py` and
+  `make/workloads.mk` (`images`, `seed`, `traffic`).
 
 ### Fixed
 

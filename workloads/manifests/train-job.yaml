@@ -1,0 +1,77 @@
+# Training Job template (task 1.2). workloads/generate.py copies it for each experiment and
+# fills in the model, team, experiment, algorithm, duration, CPU and (when known) ml-run-id.
+# Apply as-is for a one-off run:  kubectl create -f workloads/manifests/train-job.yaml
+# Pod labels follow contracts/labels.md; ml-experiment is required for ml-stage train.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: train-churn-predictor-rf
+  namespace: ml-train
+  labels:
+    app.kubernetes.io/part-of: burnrate-workloads
+    app.kubernetes.io/component: trainer
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 7200
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: burnrate-workloads
+        app.kubernetes.io/component: trainer
+        ml-model: churn-predictor
+        ml-team: growth
+        ml-stage: train
+        ml-experiment: churn-predictor-rf
+        ml-env: dev
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kind.mlcost/pool: train
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: trainer
+        image: burnrate-trainer:0.1.0
+        imagePullPolicy: IfNotPresent
+        args:
+        - --model
+        - churn-predictor
+        - --experiment
+        - churn-predictor-rf
+        - --algo
+        - rf
+        - --duration
+        - '60'
+        - --seed
+        - '1'
+        env:
+        - name: MLFLOW_TRACKING_URI
+          value: http://mlflow.mlflow.svc:5000
+        - name: MLFLOW_HTTP_REQUEST_MAX_RETRIES
+          value: '8'
+        - name: OMP_NUM_THREADS
+          value: '1'
+        resources:
+          requests:
+            cpu: 1000m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir: {}
