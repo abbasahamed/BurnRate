@@ -9,13 +9,13 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 
 | PR | tool | task ID | points |
 | --- | --- | --- | --- |
-| pending | Claude Code | 0.1 | 4 |
+| [PR #1](https://github.com/abbasahamed/BurnRate/pull/1) | Claude Code | 0.1 | 4 |
 
 ## Running totals (merged PRs only)
 
 | Tool | Planned | Merged |
 | --- | --- | --- |
-| Claude Code | 40 | 0 |
+| Claude Code | 40 | 4 |
 | Antigravity | 30 | 0 |
 | Codex | 30 | 0 |
 
@@ -23,7 +23,7 @@ PR exists, write `pending` and fill the number in when it is opened. Never guess
 
 ### Task 0.1: scaffold and shared contracts (Claude Code, 4 points)
 
-Branch `cc/scaffold`, not yet pushed and with no PR yet.
+Foundation branch `cc/scaffold`, PR #1.
 
 - Repository layout from the build plan; future modules are typed stubs that raise
   `NotImplementedError` and name their task.
