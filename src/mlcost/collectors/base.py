@@ -77,6 +77,18 @@ def day_start(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
 
 
+def advisory_lock(conn: psycopg.Connection[Any], *parts: str) -> None:
+    """Take a transaction-scoped advisory lock named by ``parts`` (released at commit/rollback).
+
+    Call it first inside ``with conn.transaction():`` for any unit of work whose read-modify-write
+    must not interleave with another writer of the same unit (for example one OpenCost day of one
+    cluster). The lock is held by the transaction only, so a crashed collector never leaves one
+    behind, and writers of different units never wait for each other.
+    """
+    key = ":".join(("mlcost", *parts))
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+
+
 def read_watermark(conn: psycopg.Connection[Any], source: Source) -> IngestWatermark | None:
     """Return the stored watermark for ``source``, or None if it never succeeded."""
     row = conn.execute(

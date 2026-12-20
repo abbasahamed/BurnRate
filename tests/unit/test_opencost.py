@@ -330,9 +330,19 @@ def test_request_parameters_and_provisional_flag() -> None:
 
 
 @respx.mock
+def test_a_fetch_just_after_midnight_is_still_provisional() -> None:
+    # OpenCost's last 5-minute sample of the day may not exist yet: settle for 10 minutes
+    respx.get(f"{BASE}/allocation").mock(return_value=httpx.Response(200, json=ok_body()))
+    rows = fetch_allocations(BASE, DAY, "k", clock=lambda: datetime(2026, 12, 21, 0, 9, tzinfo=UTC))
+    assert all(r.provisional for r in rows)
+
+
+@respx.mock
 def test_a_finished_day_is_not_provisional() -> None:
     respx.get(f"{BASE}/allocation").mock(return_value=httpx.Response(200, json=ok_body()))
-    rows = fetch_allocations(BASE, DAY, "k", clock=lambda: datetime(2026, 12, 21, tzinfo=UTC))
+    rows = fetch_allocations(
+        BASE, DAY, "k", clock=lambda: datetime(2026, 12, 21, 0, 10, tzinfo=UTC)
+    )
     assert not any(r.provisional for r in rows)
 
 
@@ -449,3 +459,62 @@ def test_an_empty_range_does_not_touch_the_database_or_network() -> None:
         frozenset(),
     )
     assert result.source.value == "opencost"
+
+
+# ------------------------------------------------------------------ windows and reconciliation
+
+
+def _with_window(win_start: str, win_end: str | None, **fields: Any) -> dict[str, Any]:
+    allocation = alloc("a", **fields)
+    allocation["window"] = {"start": win_start} | ({"end": win_end} if win_end else {})
+    return body(a=allocation)
+
+
+@pytest.mark.parametrize(
+    "end",
+    ["2026-12-22T00:00:00Z", "2026-12-20T12:00:00Z", "2026-12-19T00:00:00Z", "nonsense"],
+)
+def test_the_enclosing_window_must_be_exactly_the_requested_day(end: str) -> None:
+    with pytest.raises(UpstreamError, match="window"):
+        parse_allocation_response(_with_window("2026-12-20T00:00:00Z", end), DAY, "c", False)
+
+
+def test_lifetime_and_window_are_validated_separately() -> None:
+    day_end = "2026-12-21T00:00:00Z"
+    ok = _with_window(
+        "2026-12-20T00:00:00Z", day_end, start="2026-12-20T03:00:00Z", end="2026-12-20T04:00:00Z"
+    )
+    assert len(parse_allocation_response(ok, DAY, "c", False)) == 1
+    for start, end in [
+        ("2026-12-19T23:00:00Z", "2026-12-20T04:00:00Z"),  # starts before the day
+        ("2026-12-20T03:00:00Z", "2026-12-21T00:00:01Z"),  # ends after the window
+        ("2026-12-20T05:00:00Z", "2026-12-20T04:00:00Z"),  # runs backwards
+    ]:
+        bad = _with_window("2026-12-20T00:00:00Z", day_end, start=start, end=end)
+        with pytest.raises(UpstreamError, match="lifetime"):
+            parse_allocation_response(bad, DAY, "c", False)
+
+
+def test_all_seven_fixture_sums_match_an_independent_decimal_parse() -> None:
+    source = raw("allocation_2026-12-20_pod.json")["data"][0]
+    columns = {
+        "cpu_cost": "cpuCost",
+        "gpu_cost": "gpuCost",
+        "ram_cost": "ramCost",
+        "pv_cost": "pvCost",
+        "network_cost": "networkCost",
+        "lb_cost": "loadBalancerCost",
+        "total_cost": "totalCost",
+    }
+    rows = pod_rows()
+    for field, key in columns.items():
+        expected = sum((opencost.to_money(a[key]) for a in source.values()), Decimal(0))
+        assert sum((getattr(r, field) for r in rows), Decimal(0)) == expected, field
+    components = sum((r.component_cost for r in rows), Decimal(0))
+    assert components == sum(
+        (
+            sum(opencost.to_money(a[k]) for k in list(columns.values())[:-1])
+            for a in source.values()
+        ),
+        Decimal(0),
+    )

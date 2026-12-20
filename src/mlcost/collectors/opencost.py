@@ -21,12 +21,25 @@ and maps every allocation to :class:`~mlcost.models.K8sAllocation`. What the liv
 * **Provider identity.** ``kind://docker/<cluster>/<node>`` is normalised to the contract's
   ``kind://<node>`` so billing rows can join on plain string equality. AWS ``aws:///<az>/<id>``
   and GCP ``gce://...`` are kept as reported; empty values become NULL.
-* **Provisional.** A day that has not ended yet (UTC) is stored with ``provisional = TRUE`` and
-  reported in ``CollectResult.provisional_days``; the next run overwrites it.
-* **Replace, not append.** A re-collected day *replaces* that day's rows for the cluster, in
-  one transaction with its watermark. Upsert alone could leave a stale row under an old node
-  key next to the new one and count the pod twice. An **empty** response never deletes
-  anything: OpenCost may have lost its history, so existing rows are kept.
+* **Provisional.** Each day is one :class:`Snapshot` with a single fetch instant read before
+  the request. The day is complete only if it ended at least ``SETTLE_S`` (10 minutes) before
+  that instant; otherwise rows are stored with ``provisional = TRUE``, the day is in
+  ``CollectResult.provisional_days``, the cursor says so, and ``last_success_at`` is the
+  snapshot's cutoff, never later than the fetch and never past the day. All four come from
+  the same two values, so the clock crossing midnight during a run cannot finalise a day, and a
+  resuming runner re-reads the day until a later fetch settles it.
+* **Windows.** An allocation's ``window`` is the enclosing query window and must be exactly the
+  requested UTC day (also while the day is in progress); the pod's own ``start``/``end`` is its
+  lifetime and only has to lie inside it. A contradictory window fails before any write.
+* **Replace, not append, under a lock.** A re-collected day *replaces* that day's rows for the
+  cluster, in one transaction with its watermark. The transaction first takes an advisory lock
+  on (cluster, day), so two collectors never interleave their stale-row delete and insert (the
+  unique key includes ``node``, so the database alone cannot arbitrate), and a snapshot fetched
+  earlier than the one already stored is dropped instead of overwriting it
+  (``ingested_at`` is the snapshot's fetch instant; clocks are assumed NTP-synchronised). Upsert
+  alone could leave a stale row under an old node key next to the new one and count the pod
+  twice. An **empty** response never deletes anything: OpenCost may have lost its history, so
+  existing rows are kept.
 """
 
 from __future__ import annotations
@@ -35,6 +48,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import Any, Final
@@ -47,6 +61,7 @@ from mlcost import db
 from mlcost.collectors.base import (
     CollectorError,
     UpstreamError,
+    advisory_lock,
     day_start,
     require_utc,
     utc_days,
@@ -67,6 +82,9 @@ CANONICAL_LABELS: Final = frozenset(
 )
 IDLE_NAMESPACE: Final = IDLE_POD
 RETRY_STATUS: Final = frozenset({429, 500, 502, 503, 504})
+SETTLE_S: Final = 600.0
+"""A day counts as complete only once its end is at least this far behind the fetch instant
+(two 5-minute OpenCost samples), so a fetch right after midnight is still provisional."""
 EMPTY_DAYS_KEPT: Final = 30
 """How many recent empty days the watermark cursor remembers."""
 
@@ -239,27 +257,62 @@ def parse_allocation_response(
     step = data[0] if data else {}
     if not isinstance(step, dict):
         raise UpstreamError("OpenCost step must be an object")
-    expected = day_start(day)
+    first = day_start(day)
+    last = first + timedelta(days=1)
     rows: list[K8sAllocation] = []
     for name, allocation in step.items():
         if not isinstance(allocation, dict):
             raise UpstreamError(f"allocation {name!r} must be an object")
-        window = allocation.get("window")
-        if isinstance(window, dict) and window.get("start"):
-            start = _parse_time(window["start"], name)
-            if start != expected:
-                raise UpstreamError(
-                    f"allocation {name!r} covers {window['start']}, expected {expected:%FT%TZ}"
-                )
+        _check_windows(str(name), allocation, first, last)
         rows.append(parse_allocation(str(name), allocation, day, cluster, provisional))
     return merge_duplicates(rows)
+
+
+def _check_windows(
+    name: str, allocation: Mapping[str, Any], first: datetime, last: datetime
+) -> None:
+    """Validate the two different time ranges an allocation carries.
+
+    ``window`` is the *enclosing* window the query asked for: it must be exactly the requested
+    UTC day, also on a day still in progress (OpenCost does not clip it to now). ``start`` and
+    ``end`` are the pod's own *lifetime* inside that window: any shorter span is fine, one that
+    reaches outside the window or runs backwards is not. A missing field is not a contradiction.
+    """
+    window = allocation.get("window")
+    if window is not None and not isinstance(window, dict):
+        raise UpstreamError(f"allocation {name!r}: window must be an object")
+    win_start, win_end = first, last
+    if window:
+        if window.get("start"):
+            win_start = _parse_time(window["start"], name)
+            if win_start != first:
+                raise UpstreamError(
+                    f"allocation {name!r}: window starts {window['start']}, expected "
+                    f"{first:%Y-%m-%dT%H:%M:%SZ}"
+                )
+        if window.get("end"):
+            win_end = _parse_time(window["end"], name)
+            if win_end != last:
+                raise UpstreamError(
+                    f"allocation {name!r}: window ends {window['end']}, expected "
+                    f"{last:%Y-%m-%dT%H:%M:%SZ} (an allocation window is one UTC day)"
+                )
+    born = _parse_time(allocation["start"], name) if allocation.get("start") else None
+    died = _parse_time(allocation["end"], name) if allocation.get("end") else None
+    if (born and born < win_start) or (died and died > win_end) or (born and died and born > died):
+        raise UpstreamError(
+            f"allocation {name!r}: lifetime {allocation.get('start')}..{allocation.get('end')} "
+            f"is outside its window {win_start:%FT%TZ}..{win_end:%FT%TZ}"
+        )
 
 
 def _parse_time(value: object, name: str) -> datetime:
     try:
         return require_utc(datetime.fromisoformat(str(value).replace("Z", "+00:00")), "window")
     except ValueError as exc:
-        raise UpstreamError(f"allocation {name!r} has a bad window time {value!r}") from exc
+        raise UpstreamError(
+            f"allocation {name!r} has a bad window/lifetime time {value!r}"
+        ) from exc
 
 
 # ----------------------------------------------------------------------------- HTTP
@@ -279,7 +332,28 @@ def _wall_clock() -> datetime:
     return datetime.now(UTC)
 
 
-def fetch_allocations(
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """One consistent OpenCost response for one UTC day.
+
+    ``fetched_at`` is read **once**, before the request is sent, so the data is at least that
+    new. ``cutoff = fetched_at - settle`` is the instant the snapshot is trusted up to: the day
+    is complete only if it ended at or before the cutoff. Row flags, ``provisional_days``, the
+    watermark cursor and ``last_success_at`` all derive from these two values and never from a
+    later clock reading, so a commit after midnight cannot finalise a day fetched before it.
+    """
+
+    day: date
+    rows: list[K8sAllocation]
+    fetched_at: datetime
+    cutoff: datetime
+
+    @property
+    def provisional(self) -> bool:
+        return day_start(self.day) + timedelta(days=1) > self.cutoff
+
+
+def fetch_snapshot(
     base_url: str,
     day: date,
     cluster: str,
@@ -290,15 +364,18 @@ def fetch_allocations(
     client: httpx.Client | None = None,
     clock: Callable[[], datetime] = _wall_clock,
     sleep: Callable[[float], None] = time.sleep,
-) -> list[K8sAllocation]:
-    """Fetch one UTC day of per-pod allocations.
+    settle_s: float = SETTLE_S,
+) -> Snapshot:
+    """Fetch one UTC day of per-pod allocations as a :class:`Snapshot`.
 
     Connection errors, timeouts and 429/5xx responses are retried up to ``retries`` times with
-    exponential backoff; other 4xx responses, a non-200 OpenCost ``code`` and malformed bodies
-    fail immediately with :class:`UpstreamError`. A day that is still in progress (UTC) comes
-    back with ``provisional = True``.
+    exponential backoff; other 4xx responses, a non-200 OpenCost ``code``, malformed bodies and
+    contradictory windows fail immediately with :class:`UpstreamError`. Nothing here touches
+    the database.
     """
-    provisional = day_start(day) + timedelta(days=1) > clock()
+    fetched_at = require_utc(clock(), "clock")
+    cutoff = fetched_at - timedelta(seconds=settle_s)
+    provisional = day_start(day) + timedelta(days=1) > cutoff
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout_s)
     url = base_url.rstrip("/") + ALLOCATION_PATH
@@ -322,7 +399,8 @@ def fetch_allocations(
                     ) from exc
             else:
                 if response.status_code == 200:
-                    return _decode(response, day, cluster, provisional)
+                    rows = _decode(response, day, cluster, provisional)
+                    return Snapshot(day, rows, fetched_at, cutoff)
                 if response.status_code not in RETRY_STATUS or last_try:
                     raise UpstreamError(
                         f"OpenCost {url} answered HTTP {response.status_code}"
@@ -333,6 +411,34 @@ def fetch_allocations(
         if owns_client:
             http.close()
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def fetch_allocations(
+    base_url: str,
+    day: date,
+    cluster: str,
+    timeout_s: float = 30,
+    *,
+    retries: int = 3,
+    backoff_s: float = 0.5,
+    client: httpx.Client | None = None,
+    clock: Callable[[], datetime] = _wall_clock,
+    sleep: Callable[[float], None] = time.sleep,
+    settle_s: float = SETTLE_S,
+) -> list[K8sAllocation]:
+    """The rows of :func:`fetch_snapshot` (same retry and validation rules)."""
+    return fetch_snapshot(
+        base_url,
+        day,
+        cluster,
+        timeout_s,
+        retries=retries,
+        backoff_s=backoff_s,
+        client=client,
+        clock=clock,
+        sleep=sleep,
+        settle_s=settle_s,
+    ).rows
 
 
 def _decode(
@@ -380,13 +486,25 @@ def replace_day(
     rows: list[K8sAllocation],
     *,
     ingested_at: datetime,
-) -> int:
-    """Replace one (day, cluster) with ``rows`` in the caller's transaction; return rows written.
+) -> int | None:
+    """Replace one (day, cluster) with ``rows``; return rows written, or None if superseded.
 
-    No rows means no change (see the module docstring). Does not commit.
+    Must run inside the caller's transaction (it never commits). The first statement takes a
+    transaction-scoped advisory lock on (cluster, day), so two writers of the same day run one
+    after the other and the stale-row delete of one can never interleave with the insert of
+    the other. Under the lock, a snapshot **fetched earlier than** the one already stored
+    (``ingested_at`` is the snapshot's fetch instant) is dropped and None is returned, so a slow
+    older fetch cannot overwrite newer data. No rows means no change (see the module docstring).
     """
     if not rows:
         return 0
+    advisory_lock(conn, "opencost", cluster, day.isoformat())
+    newest = conn.execute(
+        "SELECT max(ingested_at) FROM k8s_allocations WHERE day = %s AND cluster = %s",
+        (day, cluster),
+    ).fetchone()
+    if newest is not None and newest[0] is not None and newest[0] > ingested_at:
+        return None
     keys = [(r.namespace, r.pod, r.node) for r in rows]
     namespaces = [k[0] for k in keys]
     pods = [k[1] for k in keys]
@@ -429,7 +547,9 @@ class OpenCostCollector:
         client: httpx.Client | None = None,
         clock: Callable[[], datetime] = _wall_clock,
         sleep: Callable[[float], None] = time.sleep,
+        settle_s: float = SETTLE_S,
     ) -> None:
+        self.settle_s = settle_s
         self.base_url = base_url
         self.cluster = cluster
         self.database_url = database_url
@@ -461,7 +581,7 @@ class OpenCostCollector:
         try:
             with db.connect(self.database_url) as conn:
                 for day in days:
-                    rows = fetch_allocations(
+                    snap = fetch_snapshot(
                         self.base_url,
                         day,
                         self.cluster,
@@ -471,18 +591,23 @@ class OpenCostCollector:
                         client=self.client,
                         clock=self.clock,
                         sleep=self.sleep,
+                        settle_s=self.settle_s,
                     )
-                    now = self.clock()
+                    rows = snap.rows
                     with conn.transaction():
-                        written = replace_day(conn, day, self.cluster, rows, ingested_at=now)
-                        # never past this day: later days are not ingested yet
-                        reached = min(end, now, day_start(day) + timedelta(days=1))
-                        is_provisional = day_start(day) + timedelta(days=1) > now
+                        written = replace_day(
+                            conn, day, self.cluster, rows, ingested_at=snap.fetched_at
+                        )
+                        if written is None:
+                            continue  # a newer snapshot is already stored; change nothing
+                        # Progress comes from the snapshot's own cutoff, never a later clock
+                        # reading, and never passes this day: later days are not ingested yet.
+                        reached = min(end, snap.cutoff, day_start(day) + timedelta(days=1))
                         seen_empty: list[JsonValue] = [*empty, *([] if rows else [day.isoformat()])]
                         cursor: dict[str, JsonValue] = {
                             "cluster": self.cluster,
                             "through_day": day.isoformat(),
-                            "provisional": is_provisional,
+                            "provisional": snap.provisional,
                             "empty_days": seen_empty[-EMPTY_DAYS_KEPT:],
                         }
                         write_watermark(
@@ -494,7 +619,7 @@ class OpenCostCollector:
                     if rows:
                         rows_written += written
                         touched.add(day)
-                        if is_provisional:
+                        if snap.provisional:
                             provisional.add(day)
                     else:
                         empty.append(day.isoformat())

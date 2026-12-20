@@ -142,7 +142,7 @@ def test_watermark_follows_the_data(database_url: str, conn: psycopg.Connection[
     collector(database_url).collect(*day_range(FIXTURE_DAY))
     mark = read_watermark(conn, Source.OPENCOST)
     assert mark is not None
-    assert mark.last_success_at == NOON  # min(until = day end, now)
+    assert mark.last_success_at == NOON - timedelta(minutes=10)  # the snapshot's settled cutoff
     assert mark.cursor["through_day"] == "2026-12-20"
     assert mark.cursor["provisional"] is True
     assert read_watermark(conn, Source.MLFLOW) is None
@@ -236,7 +236,7 @@ def test_a_provisional_day_is_finalised_by_a_later_run(
     assert [r[5] for r in rows(conn)] == [True]
 
     serve({FIXTURE_DAY: day_body(FIXTURE_DAY, a=pod("ml-train", "a", "n1", "4.0"))})
-    final = collector(database_url, until + timedelta(minutes=1)).collect(since, until)
+    final = collector(database_url, until + timedelta(hours=1)).collect(since, until)
     assert final.provisional_days == frozenset() and final.days_touched == {FIXTURE_DAY}
     assert [(r[4], r[5]) for r in rows(conn)] == [(Decimal("4.000000"), False)]
     mark = read_watermark(conn, Source.OPENCOST)
