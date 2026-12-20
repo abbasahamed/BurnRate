@@ -94,3 +94,14 @@ during setup. This sample excludes MLflow and sample workloads.
 **Destructive cleanup** requires agreement from all cluster users.
 `make down` stops this checkout's forwards and deletes the whole mlcost
 cluster, including local database and monitoring data.
+
+### Monitoring storage boundary
+
+The 8 GiB standard claim is local to a kind node container. It can survive
+Pod replacement and routine upgrades. Node loss, `make down` or deleting the
+claim (Delete reclaim policy) can destroy history. Local-path does not
+enforce the request as a quota. Maintain independent backups, monitor free
+disk and allow extra capacity for WAL, head and compaction beyond the 6 GiB
+retention target. On existing clusters the storage preflight gates **all**
+Helm steps including OpenCost. Never bypass it with a direct upgrade.
+Read [the transition runbook](monitoring-transition.md) before planning changes.

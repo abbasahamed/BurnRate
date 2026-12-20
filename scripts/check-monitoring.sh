@@ -2,6 +2,10 @@
 # Read-only guard and post-rollout checks for the pinned local monitoring stack.
 set -euo pipefail
 k() { kubectl --context kind-mlcost "$@"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+check() {
+  jq -e "$2" <<<"$1" >/dev/null || fail "$3"
+}
 prom=kube-prometheus-stack-prometheus
 case "${1:-live}" in
   preflight)
@@ -17,21 +21,24 @@ case "${1:-live}" in
     fi
     ;;
   live)
-    k -n monitoring get prometheus "$prom" -o json | jq -e '
-      .spec.retention == "7d" and .spec.retentionSize == "6442450944B"' >/dev/null
+    config=$(k -n monitoring get prometheus "$prom" -o json) || fail "Cannot read Prometheus resource"
+    check "$config" '.spec.retention == "7d"' "Expected Prometheus retention 7d"
+    check "$config" '.spec.retentionSize == "6442450944B"' "Expected retentionSize 6442450944B"
     claim=$(k -n monitoring get pod "prometheus-$prom-0" -o json | jq -er '
       .spec as $pod |
       ($pod.containers[] | select(.name=="prometheus") | .volumeMounts[]
         | select(.mountPath=="/prometheus") | .name) as $data |
-      $pod.volumes[] | select(.name==$data) | .persistentVolumeClaim.claimName')
-    k -n monitoring get pvc "$claim" -o json | jq -e '
-      .status.phase == "Bound" and .spec.storageClassName == "standard"
-      and .spec.resources.requests.storage == "8Gi"
-      and .spec.accessModes == ["ReadWriteOnce"]' >/dev/null
-    k -n opencost rollout status deployment/opencost --timeout=180s
-    k -n opencost get deployment opencost -o json | jq -e '
-      any(.spec.template.spec.containers[].env[]?;
-        .name=="PROMETHEUS_QUERY_RESOLUTION_SECONDS" and .value=="60")' >/dev/null
+      $pod.volumes[] | select(.name==$data) | .persistentVolumeClaim.claimName |
+      select(type=="string" and length>0)') || fail "Expected /prometheus mounted from a PVC"
+    pvc=$(k -n monitoring get pvc "$claim" -o json) || fail "Cannot read PVC $claim"
+    check "$pvc" '.status.phase == "Bound"' "Expected PVC $claim phase Bound"
+    check "$pvc" '.spec.storageClassName == "standard"' "Expected PVC $claim class standard"
+    check "$pvc" '.spec.resources.requests.storage == "8Gi"' "Expected PVC $claim request 8Gi"
+    check "$pvc" '.spec.accessModes == ["ReadWriteOnce"]' "Expected PVC $claim ReadWriteOnce"
+    k -n opencost rollout status deployment/opencost --timeout=180s || fail "OpenCost rollout incomplete"
+    deployment=$(k -n opencost get deployment opencost -o json) || fail "Cannot read OpenCost deployment"
+    check "$deployment" 'any(.spec.template.spec.containers[].env[]?;
+      .name=="PROMETHEUS_QUERY_RESOLUTION_SECONDS" and .value=="60")' "Expected OpenCost resolution 60 seconds"
     echo "PASS: Prometheus uses bound claim $claim and OpenCost queries at 60s"
     ;;
   *) echo "usage: $0 [preflight|live]" >&2; exit 2 ;;

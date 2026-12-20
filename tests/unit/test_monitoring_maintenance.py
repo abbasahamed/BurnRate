@@ -16,7 +16,7 @@ def values(chart):
     return yaml.safe_load((ROOT / f"deploy/platform/{chart}.values.yaml").read_text())
 
 
-def run_check(tmp_path, mode, **overrides):
+def run_check(tmp_path, mode, mutation=None, **overrides):
     spec = values("kube-prometheus-stack")["prometheus"]["prometheusSpec"]
     storage = spec["storageSpec"]
     seconds = values("opencost")["opencost"]["exporter"]["prometheusDataSource"][
@@ -63,6 +63,12 @@ def run_check(tmp_path, mode, **overrides):
         },
         **overrides,
     }
+    if mutation:
+        path, value = mutation
+        target = data
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
     binary = tmp_path / "kubectl"
     binary.write_text("""#!/usr/bin/env python3
 import json,os,sys
@@ -103,3 +109,25 @@ def test_live_bound_mount_and_resolution(tmp_path):
 @pytest.mark.parametrize("component", ["prometheus", "pod", "pvc", "deployment"])
 def test_live_incomplete_state_fails(tmp_path, component):
     assert run_check(tmp_path, "live", **{component: {}}).returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "reason"),
+    [
+        (["prometheus", "spec", "retention"], "14d", "retention 7d"),
+        (["prometheus", "spec", "retentionSize"], "10737418240B", "6442450944B"),
+        (["pvc", "status", "phase"], "Pending", "Bound"),
+        (["pvc", "spec", "storageClassName"], "fast", "standard"),
+        (["pvc", "spec", "resources", "requests", "storage"], "10Gi", "8Gi"),
+        (["pvc", "spec", "accessModes"], ["ReadWriteMany"], "ReadWriteOnce"),
+        (["pod", "spec", "volumes", 0], {"name": "data", "emptyDir": {}}, "/prometheus"),
+        (
+            ["deployment", "spec", "template", "spec", "containers", 0, "env", 0, "value"],
+            "300",
+            "60",
+        ),
+    ],
+)
+def test_live_diagnostics(tmp_path, path, value, reason):
+    result = run_check(tmp_path, "live", (path, value))
+    assert result.returncode == 1 and reason in result.stderr

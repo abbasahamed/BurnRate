@@ -81,3 +81,55 @@ The live check verifies the actual Prometheus data mount, claim binding,
 storage class, capacity request, retention and rolled-out OpenCost environment.
 It cannot prove historical continuity. Compare pre- and post-cutover series.
 For macOS MLflow forwards use 127.0.0.1:5000 explicitly to avoid AirPlay on IPv6.
+
+## Ingestion freeze and rollback gates
+
+The preflight blocks even an independent OpenCost upgrade. Keep the shared
+cluster unchanged until a coordinated maintenance window, a tested restore
+and collector protection against shrinking finalized days are available.
+
+Before the switch, ingest and freeze all closed UTC days. Save the database
+snapshot and watermark together. Export hourly and daily per-model
+inference_requests_total ranges, raw OpenCost allocation responses and
+query parameters outside kind. Record checksums, UTC coverage and gaps.
+These files support comparisons and a rehearsed offline replay of covered
+intervals only. They cannot recover the full TSDB. Keep the verified full
+backup required above for the shared cluster.
+
+Record both UTC endpoints of any gap and the exact switch time. A nonempty
+OpenCost result can contain only post-switch samples. Replacing an existing
+day with that result can silently reduce recorded costs. Exclude every UTC
+day touching the transition from automated replay, including overlapping
+watermark retries. Resume only on independently verified complete windows.
+Restore missing history in isolation and compare day totals and coverage
+before authorizing any manual replacement.
+
+Before maintenance, record release revisions, effective values, reader
+routing, versioned images and the healthy prior endpoint. Rehearse rollback
+on the isolated copy. If samples, allocations, MLflow run counts or PVC
+identities diverge, stop the rollout and keep ingestion paused. Switch
+readers back to the preserved healthy endpoint using the saved routing.
+If unavailable, restore the verified backup into a separate store and
+validate the same historical queries before routing. Restore the matching
+database snapshot and cursor if bad writes occurred, checking for later
+valid writes first. Keep both stores until the owner signs off. Reverting
+to emptyDir alone cannot recover data. Do not roll back a storage template
+in place or delete claims.
+
+## Resolution experiment
+
+1. Before cutover, save a fixed closed UTC interval containing known short
+   Jobs, their start/end times, node names and a long-running control.
+   Record the 300-second baseline, query parameters, versions and cache state.
+2. On identical restored samples compare 300 and 60 seconds with only
+   resolution varied. Use equal cache warmup, concurrency and scrape cadence.
+   Run 20 repeated allocation requests per setting. Record detected Jobs
+   by duration bucket, missing IDs, allocated seconds, per-model and idle
+   dollars, and total differences. Five times the query points need not
+   give five times the accuracy.
+3. Record median and p95 latency, errors, Prometheus and OpenCost CPU and
+   peak RSS, query sample counts, scrape gaps and disk headroom. Repeat
+   a closed-window check after cutover. Stop on failed scrapes, timeouts,
+   resource pressure or unexplained cost drift. Retain the baseline until
+   the collector owner accepts coverage and load. Do not compare disjoint
+   histories as proof of improvement or rely on 60 seconds for billing yet.
