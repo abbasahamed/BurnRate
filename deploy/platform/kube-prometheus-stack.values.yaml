@@ -5,7 +5,16 @@ kubeProxy: {enabled: false}
 prometheus:
   prometheusSpec:
     retention: 7d
-    retentionSize: 10737418240B
+    # Leave 2 GiB for WAL, head data and compaction on this local cluster.
+    retentionSize: 6442450944B
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: standard
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 8Gi
     scrapeInterval: 30s
     resources:
       requests: {cpu: 100m, memory: 256Mi}

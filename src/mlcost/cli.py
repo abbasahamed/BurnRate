@@ -187,5 +187,45 @@ def main() -> None:
     app()
 
 
+@app.command()
+def gen_billing(
+    out_dir: Path = Path("data/synthetic"),
+    days: int = 90,
+    seed: int = 42,
+    end_day: str | None = None,
+    spike_day: str | None = None,
+    node: list[str] | None = None,
+    gpu_node: list[str] | None = None,
+    nodes_from_kubectl: bool = False,
+) -> None:
+    """Write synthetic billing. Dates are inclusive ISO UTC days. Repeat --node for each node."""
+    from datetime import date
+    from subprocess import SubprocessError
+
+    from mlcost.generators.synthetic_billing import discover_nodes, generate
+
+    try:
+        gpu = set(gpu_node or [])
+        if nodes_from_kubectl:
+            if node or gpu:
+                raise ValueError
+            node, gpu = discover_nodes()
+        truth = generate(
+            out_dir,
+            days,
+            seed,
+            date.fromisoformat(end_day) if end_day else None,
+            node,
+            spike_day=date.fromisoformat(spike_day) if spike_day else None,
+            gpu_nodes=gpu,
+        )
+    except (OSError, ValueError, OverflowError, SubprocessError, KeyError, TypeError):
+        typer.echo(
+            "Check dates, days, output directory and node selection or kind context.", err=True
+        )
+        raise typer.Exit(code=2) from None
+    typer.echo(str(truth))
+
+
 if __name__ == "__main__":
     main()
