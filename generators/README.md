@@ -12,6 +12,10 @@ The end day is inclusive. The default spike falls at zero-based day
 `days // 2`. It multiplies that day's seeded reco-ranker BigQuery volume
 by four. The noise and GST amounts respond to the changed spend.
 
+For end-to-end demos, run `uv run mlcost gen-billing --nodes-from-kubectl`
+in the kind-mlcost context. This includes `mlcost-control-plane` alongside
+both workers so every node reported by OpenCost has matching billing rows.
+
 The two default workers are mlcost-worker and mlcost-worker2. Repeat
 `--node NAME` to replace that list and use `--gpu-node NAME` to select
 a listed GPU node. Alternatively, `--nodes-from-kubectl` reads all nodes

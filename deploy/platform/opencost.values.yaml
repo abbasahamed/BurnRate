@@ -3,6 +3,8 @@ opencost:
   mcp:
     enabled: false
   exporter:
+    prometheusDataSource:
+      queryResolutionSeconds: 60
     defaultClusterId: kind-mlcost
   prometheus:
     internal:

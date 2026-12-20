@@ -49,6 +49,7 @@ done
 for controller in admission background cleanup reports; do
   k -n kyverno rollout status "deployment/kyverno-$controller-controller" --timeout=120s
 done
+"$(dirname "$0")/check-monitoring.sh" live
 k -n opencost get configmap custom-pricing-model -o json | jq -e '
   .data | .CPU == "0.031611" and .RAM == "0.004237" and .GPU == "0.95" and .storage == "0.00005479"'
 k -n mlcost exec postgres-0 -- sh -ec \

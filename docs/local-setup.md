@@ -2,8 +2,11 @@
 
 Use Docker on Linux or OrbStack on Apple Silicon with at least 4 CPUs and
 about 8 GiB of runtime memory. Keep disk space for images, the 2 GiB PostgreSQL
-claim and up to 10 GiB of Prometheus samples. The kind nodes share the VM.
+claim, 2 GiB for MLflow and an 8 GiB Prometheus claim. The kind nodes share the VM.
 Do not add their reported capacities together.
+
+Before upgrading an existing cluster, read the [monitoring transition](monitoring-transition.md).
+The installer stops before changing an ephemeral Prometheus installation.
 
 On a Mac with OrbStack running, from the repository root run
 
@@ -65,7 +68,7 @@ bootstrap user are both `mlcost`. The password is in key `password` of Secret
 Prometheus discovers ServiceMonitors in all namespaces with metadata label
 `release: kube-prometheus-stack`. Match the target Service labels in
 `spec.selector` and use its named port in `spec.endpoints`. Prometheus keeps
-up to seven days or 10 GiB of samples on ephemeral storage. The local
+up to seven days or 6 GiB of samples on a local PVC. The local
 metrics-server accepts kind's self-signed kubelet certificates. Keep that
 exception local.
 
@@ -91,3 +94,14 @@ during setup. This sample excludes MLflow and sample workloads.
 **Destructive cleanup** requires agreement from all cluster users.
 `make down` stops this checkout's forwards and deletes the whole mlcost
 cluster, including local database and monitoring data.
+
+### Monitoring storage boundary
+
+The 8 GiB standard claim is local to a kind node container. It can survive
+Pod replacement and routine upgrades. Node loss, `make down` or deleting the
+claim (Delete reclaim policy) can destroy history. Local-path does not
+enforce the request as a quota. Maintain independent backups, monitor free
+disk and allow extra capacity for WAL, head and compaction beyond the 6 GiB
+retention target. On existing clusters the storage preflight gates **all**
+Helm steps including OpenCost. Never bypass it with a direct upgrade.
+Read [the transition runbook](monitoring-transition.md) before planning changes.

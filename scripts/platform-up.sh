@@ -8,6 +8,8 @@ if ! grep -qx mlcost <<<"$clusters"; then
   kind create cluster --name mlcost --config deploy/kind/kind-config.yaml --image "$KIND_IMAGE" --wait 180s
 fi
 k() { kubectl --context kind-mlcost "$@"; }
+# Never let an ordinary upgrade discard the existing emptyDir TSDB.
+scripts/check-monitoring.sh preflight
 k get nodes -L kind.mlcost/pool,node.kubernetes.io/instance-type
 for ns in monitoring opencost kyverno ml-train ml-serve ml-sandbox mlcost mlflow; do
   k create namespace "$ns" --dry-run=client -o yaml | k apply -f -
