@@ -127,6 +127,22 @@ def test_plan_is_deterministic_and_covers_every_model() -> None:
     assert all(re.fullmatch(LABEL_VALUE_PATTERN, p.experiment) for p in plan)
 
 
+def test_training_jobs_last_long_enough_for_opencost() -> None:
+    # OpenCost samples Prometheus every PROMETHEUS_QUERY_RESOLUTION_SECONDS (300 on kind-mlcost);
+    # a pod that lives less than one sample is never costed, so it would vanish from BurnRate.
+    resolution = generate.OPENCOST_RESOLUTION_S
+    assert resolution <= generate.MIN_DURATION_S
+    job = next(d for d in workload_docs() if d["metadata"]["name"] == "train-churn-predictor-rf")
+    assert job["spec"]["activeDeadlineSeconds"] >= generate.MAX_DURATION_S + 300
+
+    cron = next(d for d in workload_docs() if d["kind"] == "CronJob")
+    job_spec = cron["spec"]["jobTemplate"]["spec"]
+    args = job_spec["template"]["spec"]["containers"][0]["args"]
+    duration = int(args[args.index("--duration") + 1])
+    assert resolution <= duration < job_spec["activeDeadlineSeconds"]
+    assert duration + 300 <= 20 * 60  # finishes before the next */20 run
+
+
 @pytest.mark.parametrize("run_id", [None, "0123456789abcdef0123456789abcdef"])
 def test_rendered_job_labels_args_and_resources(run_id: str | None) -> None:
     planned = generate.Planned(index=11, model="fraud-detector", algo="gbm", duration=95, seed=3)

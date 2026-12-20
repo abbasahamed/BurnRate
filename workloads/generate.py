@@ -39,6 +39,11 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKLOADS = ROOT / "workloads"
 MANIFESTS = WORKLOADS / "manifests"
 MLFLOW_MANIFEST = ROOT / "deploy" / "platform" / "mlflow.yaml"
+# OpenCost on kind-mlcost samples Prometheus every 300 s (PROMETHEUS_QUERY_RESOLUTION_SECONDS).
+# A training pod shorter than one sample is never costed, so experiments run 6 to 15 minutes.
+OPENCOST_RESOLUTION_S = 300
+MIN_DURATION_S = 360
+MAX_DURATION_S = 900
 IMAGES = {"trainer": "burnrate-trainer:0.1.0", "inference": "burnrate-inference:0.1.0"}
 
 TEAMS = {"churn-predictor": "growth", "fraud-detector": "risk", "reco-ranker": "growth"}
@@ -390,8 +395,10 @@ def main(argv: list[str] | None = None) -> None:
         p = sub.add_parser(name, help=f"{name} training experiments")
         p.add_argument("--experiments", type=int, default=12)
         p.add_argument("--seed", type=int, default=7)
-        p.add_argument("--min-duration", type=int, default=30, help="seconds of training")
-        p.add_argument("--max-duration", type=int, default=240)
+        p.add_argument(
+            "--min-duration", type=int, default=MIN_DURATION_S, help="seconds of training"
+        )
+        p.add_argument("--max-duration", type=int, default=MAX_DURATION_S)
         p.set_defaults(func=func)
         if name == "seed":
             p.add_argument("--over", default="2h", help="spread launches over this long")

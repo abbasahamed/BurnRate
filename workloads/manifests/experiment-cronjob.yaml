@@ -52,7 +52,7 @@ spec:
             - --algo
             - rotate
             - --duration
-            - '90'
+            - '420'
             env:
             - name: MLFLOW_TRACKING_URI
               value: http://mlflow.mlflow.svc:5000

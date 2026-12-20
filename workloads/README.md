@@ -53,6 +53,9 @@ builds.
   `ml-run-id`.
 - **Resources:** the shared laptop cluster has about 4 usable CPUs, so `seed` runs at most
   `MAX_PARALLEL` training Jobs at once. The CronJob uses `concurrencyPolicy: Forbid`.
+- **Durations:** experiments train for 6 to 15 minutes and the CronJob for 7. OpenCost samples
+  Prometheus every 5 minutes here, so it never costs a pod that lives less than one sample.
+  In the first live run, every Job under about 130 seconds was missing from OpenCost.
 - **Security:** all pods run as non-root (UID 10001; MLflow as 1000) with a read-only root
   filesystem, all capabilities dropped and seccomp `RuntimeDefault`.
 - **Traffic** is sent from your machine through `kubectl port-forward`, so the load generator
